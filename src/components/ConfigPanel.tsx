@@ -132,7 +132,7 @@ export default function ConfigPanel({ config, setConfig, symbols, growthRates, g
           <label>Sell when contract profit ≥ stake × growth ×</label>
           <input type="number" min={0.5} step={0.5} value={config.takeProfitMultiple} disabled={disabled}
             onChange={(e) => setConfig({ takeProfitMultiple: Math.max(0.5, Number(e.target.value) || 0.5) })} />
-          <div className="hint">Per-trade take-profit monitored locally; also sent as Deriv limit order where supported.</div>
+          <div className="hint">Keep at <strong>1</strong> to match the calculator exactly: every winning trade sells at precisely stake × growth, so the realised balance equals the calculator's ending amount for that entry. Higher values hold longer for more profit per win.</div>
         </div>
         <div className="field">
           <label>Max hold (ticks, 0 = never)</label>

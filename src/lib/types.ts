@@ -142,7 +142,7 @@ export const DEFAULT_CONFIG: TradingConfig = {
   maxStake: 100,
   minStake: 0.35,
   maxConsecutiveLosses: 3,
-  takeProfitMultiple: 2,
+  takeProfitMultiple: 1,
   maxHoldTicks: 40,
 };
 

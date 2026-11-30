@@ -20,6 +20,9 @@ export default function Calculator({ principal, setPrincipal, rate, setRate, ent
   return (
     <section className="card" aria-label="Compound interest calculator">
       <h2><CalcIcon size={17} /> Compound Interest Calculator</h2>
+      <p className="muted small" style={{ marginTop: -6, marginBottom: 10 }}>
+        Synced to your trading config. With take-profit at <strong>1× growth</strong>, each winning trade realises exactly this table's profit for that entry.
+      </p>
       <div className="three">
         <div className="field">
           <label>Initial principal ($)</label>

@@ -23,7 +23,13 @@ const APPID_KEY = 'deriv-compound-appid-v1';
 function loadConfig(): TradingConfig {
   try {
     const raw = localStorage.getItem(CONFIG_KEY);
-    if (raw) return { ...DEFAULT_CONFIG, ...(JSON.parse(raw) as Partial<TradingConfig>) };
+    if (raw) {
+      const parsed = { ...DEFAULT_CONFIG, ...(JSON.parse(raw) as Partial<TradingConfig>) };
+      // Migrate the old default (2×) to calculator-matching 1×. Users who
+      // deliberately chose 2× can set it back in one click.
+      if (parsed.takeProfitMultiple === 2) parsed.takeProfitMultiple = 1;
+      return parsed;
+    }
   } catch { /* ignore */ }
   return DEFAULT_CONFIG;
 }
@@ -44,10 +50,18 @@ export default function App() {
   const [connOpen, setConnOpen] = useState(false);
   const [account, setAccount] = useState<string | null>(null);
 
-  // Calculator state (starts synced with config, then independent)
+  // Calculator state — always synced to the trading config so the table
+  // shows exactly what the engine will do. Users can still tweak the
+  // calculator freely to explore scenarios; the next config change re-syncs it.
   const [calcPrincipal, setCalcPrincipal] = useState(config.principal);
   const [calcRate, setCalcRate] = useState(config.growthRate);
   const [calcEntries, setCalcEntries] = useState(config.totalEntries);
+
+  useEffect(() => {
+    setCalcPrincipal(config.principal);
+    setCalcRate(config.growthRate);
+    setCalcEntries(config.totalEntries);
+  }, [config.principal, config.growthRate, config.totalEntries]);
 
   const clientRef = useRef<DerivClient | null>(null);
   const engineRef = useRef<CompoundEngine>(new CompoundEngine(loadConfig()));
