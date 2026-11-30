@@ -1,0 +1,70 @@
+import { useMemo } from 'react';
+import { Calculator as CalcIcon } from 'lucide-react';
+import { buildProjection, expectedFinal, fmtMoney } from '../lib/engine';
+
+interface Props {
+  principal: number;
+  setPrincipal: (v: number) => void;
+  rate: number; // decimal
+  setRate: (v: number) => void;
+  entries: number;
+  setEntries: (v: number) => void;
+}
+
+export default function Calculator({ principal, setPrincipal, rate, setRate, entries, setEntries }: Props) {
+  const rows = useMemo(() => buildProjection(principal, rate, entries), [principal, rate, entries]);
+  const final = useMemo(() => expectedFinal(principal, rate, entries), [principal, rate, entries]);
+  const totalProfit = final - principal;
+  const returnPct = principal > 0 ? (totalProfit / principal) * 100 : 0;
+
+  return (
+    <section className="card" aria-label="Compound interest calculator">
+      <h2><CalcIcon size={17} /> Compound Interest Calculator</h2>
+      <div className="three">
+        <div className="field">
+          <label>Initial principal ($)</label>
+          <input type="number" min={0} step={0.01} value={principal}
+            onChange={(e) => setPrincipal(Math.max(0, Number(e.target.value) || 0))} />
+        </div>
+        <div className="field">
+          <label>Growth per entry (%)</label>
+          <input type="number" min={0} step={0.1} value={+(rate * 100).toFixed(2)}
+            onChange={(e) => setRate(Math.max(0, Number(e.target.value) || 0) / 100)} />
+        </div>
+        <div className="field">
+          <label>Total entries</label>
+          <input type="number" min={1} max={100} step={1} value={entries}
+            onChange={(e) => setEntries(Math.min(100, Math.max(1, Math.floor(Number(e.target.value) || 1))))} />
+        </div>
+      </div>
+
+      <div className="stat-grid" style={{ marginBottom: 10 }}>
+        <div className="stat"><div className="k">Expected final amount</div><div className="v">{fmtMoney(final)}</div></div>
+        <div className="stat"><div className="k">Total expected profit</div><div className="v pos">{fmtMoney(totalProfit)}</div></div>
+        <div className="stat"><div className="k">Overall return</div><div className="v">{returnPct.toFixed(2)}%</div></div>
+        <div className="stat"><div className="k">Formula</div><div className="v" style={{ fontSize: 13 }}>A = P(1+r)<sup>n</sup></div></div>
+      </div>
+
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Entry</th><th>Starting amount</th><th>Expected profit</th><th>Ending amount</th></tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.entry}>
+                <td>{r.entry}</td>
+                <td>{fmtMoney(r.start)}</td>
+                <td className="pos">{fmtMoney(r.profit)}</td>
+                <td><strong>{fmtMoney(r.end)}</strong></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="hint" style={{ marginTop: 8 }}>
+        Ideal projection only. Real Accumulator results depend on market movement and settlement — the engine compounds on realised results, never on this table.
+      </p>
+    </section>
+  );
+}
