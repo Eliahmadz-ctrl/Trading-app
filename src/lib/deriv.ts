@@ -79,29 +79,31 @@ export class DerivClient {
         this.cb.onLog('success', 'Connected to Deriv WebSocket.');
         resolve();
       };
-      ws.onerror = () => {
+      ws.onerror = (ev) => {
         clearTimeout(timeout);
-        reject(new Error('WebSocket connection failed. Check app_id and internet connection.'));
+        reject(new Error(`WebSocket error (${ev.type}). Check your internet connection and app_id.`));
       };
       ws.onmessage = (ev) => this.handleMessage(ev.data);
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         this.ws = null;
         this.pending.clear();
+        const closeInfo = ev.code !== 1000 || ev.reason ? ` (code ${ev.code}${ev.reason ? ': ' + ev.reason : ''})` : '';
         if (this.shouldReconnect && this.mode === 'live') {
           this.reconnectAttempts++;
           if (this.reconnectAttempts <= this.maxReconnectAttempts) {
             this.cb.onStatus('connecting');
-            this.cb.onLog('warn', `Connection closed. Reconnecting in 3s (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})…`);
+            this.cb.onLog('warn', `Connection closed${closeInfo}. Reconnecting in 3s (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})…`);
             this.reconnectTimer = setTimeout(() => {
               if (this.shouldReconnect) this.connectLive(this.appId, this.token ?? undefined).catch(() => {});
             }, 3000);
           } else {
             this.shouldReconnect = false;
             this.cb.onStatus('failed');
-            this.cb.onLog('error', 'Connection failed after multiple attempts. Please check your internet connection and try again.');
+            this.cb.onLog('error', `Connection failed after ${this.maxReconnectAttempts} attempts${closeInfo}. Please check your internet connection and try again.`);
           }
         } else if (this.mode === 'live') {
           this.cb.onStatus('disconnected');
+          this.cb.onLog('info', `Disconnected from Deriv${closeInfo}.`);
         }
       };
     });
