@@ -6,9 +6,9 @@ export default function Calculator() {
   // Independent calculator state — does not sync to the trading config.
   // Enter your own numbers to see what compound interest would produce.
   const [principal, setPrincipal] = useState(10);
+  const [rate, setRate] = useState(0.05); // independent growth rate input — not synced to Parameter 1
   const [entries, setEntries] = useState(10);
   const [targetProfitPct, setTargetProfitPct] = useState(20);
-  const rate = 0.05; // internal growth rate for compound math only — not shown, not synced
 
   const rows = useMemo(() => buildProjection(principal, rate, entries), [principal, rate, entries]);
   const final = useMemo(() => expectedFinal(principal, rate, entries), [principal, rate, entries]);
@@ -19,13 +19,19 @@ export default function Calculator() {
     <section className="card" aria-label="Compound interest calculator">
       <h2><CalcIcon size={17} /> Compound Interest Calculator</h2>
       <p className="muted small" style={{ marginTop: -6, marginBottom: 10 }}>
-        Standalone calculator — enter your own numbers. A = P(1+r)<sup>n</sup>. Independent of the trading config.
+        Standalone calculator — enter your own numbers. A = P(1+r)<sup>n</sup>. All inputs independent of the trading config.
       </p>
       <div className="three">
         <div className="field">
           <label>Initial principal ($)</label>
           <input type="number" min={0} step={0.01} value={principal}
             onChange={(e) => setPrincipal(Math.max(0, Number(e.target.value) || 0))} />
+        </div>
+        <div className="field">
+          <label>Growth rate (%)</label>
+          <input type="number" min={0} step={0.01} value={+(rate * 100).toFixed(2)}
+            onChange={(e) => setRate(Math.max(0, Number(e.target.value) || 0) / 100)} />
+          <div className="hint">Independent input — not synced to Parameter 1 of the trading config.</div>
         </div>
         <div className="field">
           <label>Total entries</label>
