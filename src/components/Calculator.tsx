@@ -51,21 +51,17 @@ export default function Calculator() {
       <div className="table-wrap">
         <table>
           <thead>
-            <tr><th>Entry</th><th>Starting amount</th><th>Expected profit</th><th>Target profit per entry</th><th>Ending amount</th></tr>
+            <tr><th>Entry</th><th>Starting amount</th><th>Expected profit</th><th>Ending amount</th></tr>
           </thead>
           <tbody>
-            {rows.map((r) => {
-              const targetProfit = r.start * targetProfitPct / 100;
-              return (
-                <tr key={r.entry}>
-                  <td>{r.entry}</td>
-                  <td>{fmtMoney(r.start)}</td>
-                  <td className="pos">{fmtMoney(r.profit)}</td>
-                  <td>{fmtMoney(targetProfit)}</td>
-                  <td><strong>{fmtMoney(r.end)}</strong></td>
-                </tr>
-              );
-            })}
+            {rows.map((r) => (
+              <tr key={r.entry}>
+                <td>{r.entry}</td>
+                <td>{fmtMoney(r.start)}</td>
+                <td className="pos">{fmtMoney(r.profit)}</td>
+                <td><strong>{fmtMoney(r.end)}</strong></td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
