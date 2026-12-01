@@ -29,13 +29,6 @@ export default function Calculator() {
             onChange={(e) => setPrincipal(Math.max(0, Number(e.target.value) || 0))} />
         </div>
         <div className="field">
-          <label>Growth per entry (%)</label>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ fontWeight: 600 }}>{+(rate * 100).toFixed(2)}%</span>
-            <span className="muted small">set on Parameter 1</span>
-          </span>
-        </div>
-        <div className="field">
           <label>Total entries</label>
           <input type="number" min={1} max={100} step={1} value={entries}
             onChange={(e) => setEntries(Math.min(100, Math.max(1, Math.floor(Number(e.target.value) || 1))))} />
