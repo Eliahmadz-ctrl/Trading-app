@@ -38,8 +38,10 @@ export class DerivClient {
   private shouldReconnect = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private demoTimer: ReturnType<typeof setInterval> | null = null;
+  private demoTicksWs: WebSocket | null = null;
   private demoPrice = 0;
   private demoBalance = 1000;
+  private demoUsingLiveTicks = false;
   private demoContract: {
     contractId: string; stake: number; growthRate: number; value: number; ticksHeld: number; openedAt: number;
   } | null = null;
@@ -131,10 +133,124 @@ export class DerivClient {
     this.shouldReconnect = false;
     this.demoBalance = 1000;
     this.demoPrice = DEMO_BASE_PRICES[this.symbol] ?? 1000;
+    this.demoUsingLiveTicks = false;
     this.cb.onStatus('demo');
-    this.cb.onLog('info', 'Demo mode: simulated ticks & contracts. No real money is used.');
+    this.cb.onLog('info', 'Demo mode: simulated contracts. Live quotes from Deriv.');
     this.cb.onBalance(this.demoBalance, 'USD');
-    this.startDemoTicks();
+    // Fetch live quotes from Deriv WebSocket (public tick feed, no auth needed)
+    this.connectDemoTicks();
+  }
+
+  /** Connect to Deriv WebSocket for live tick quotes only (no authorization, no trading). */
+  private connectDemoTicks(): void {
+    const wsUrl = `${DERIV_WS}?app_id=${encodeURIComponent(this.appId)}`;
+    this.demoTicksWs = new WebSocket(wsUrl);
+    const timeout = setTimeout(() => {
+      if (this.demoTicksWs && this.demoTicksWs.readyState === WebSocket.CONNECTING) {
+        this.cb.onLog('warn', 'Live quote feed timed out. Falling back to simulated ticks.');
+        this.startDemoTicks();
+      }
+    }, 10000);
+
+    this.demoTicksWs.onopen = () => {
+      clearTimeout(timeout);
+      this.cb.onLog('success', 'Connected to Deriv live quote feed.');
+      // Subscribe to live ticks for the selected symbol
+      void this.sendDemoTickSubscribe(this.symbol);
+    };
+
+    this.demoTicksWs.onmessage = (ev) => {
+      let msg: Record<string, unknown>;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      const msgType = String(msg.msg_type ?? '');
+      const error = msg.error as { code?: string; message?: string } | undefined;
+      if (error) {
+        this.cb.onLog('error', `Deriv quote feed error [${error.code ?? 'unknown'}]: ${error.message ?? 'Unknown error'}`);
+        return;
+      }
+      if (msgType === 'tick' && msg.tick) {
+        const t = msg.tick as Record<string, unknown>;
+        const tick: Tick = {
+          epoch: Number(t.epoch ?? Math.floor(Date.now() / 1000)),
+          quote: Number(t.quote ?? 0),
+          symbol: String(t.symbol ?? this.symbol),
+        };
+        if (tick.symbol === this.symbol) {
+          this.demoPrice = tick.quote;
+          this.cb.onTick(tick);
+        }
+      }
+      // Also handle history response for initial chart data
+      if (msgType === 'history' && Array.isArray(msg.history)) {
+        const ticks: Tick[] = (msg.history as Record<string, unknown>[]).map((h) => ({
+          epoch: Number(h.epoch ?? 0),
+          quote: Number(h.quote ?? 0),
+          symbol: this.symbol,
+        }));
+        if (ticks.length > 0) {
+          this.demoPrice = ticks[ticks.length - 1].quote;
+          this.cb.onHistory(ticks);
+        }
+      }
+    };
+
+    this.demoTicksWs.onerror = () => {
+      clearTimeout(timeout);
+      this.cb.onLog('warn', 'Live quote feed error. Falling back to simulated ticks.');
+      this.startDemoTicks();
+    };
+
+    this.demoTicksWs.onclose = () => {
+      this.demoTicksWs = null;
+      if (this.demoUsingLiveTicks && this.mode === 'demo') {
+        this.cb.onLog('warn', 'Live quote feed disconnected. Falling back to simulated ticks.');
+        this.startDemoTicks();
+      }
+    };
+  }
+
+  /** Subscribe to live ticks for a symbol on the demo quote feed. */
+  private async sendDemoTickSubscribe(symbol: string): Promise<void> {
+    if (!this.demoTicksWs || this.demoTicksWs.readyState !== WebSocket.OPEN) return;
+    // First get historical ticks to seed the chart
+    try {
+      const hist = (await this.sendDemoRequest({
+        ticks_history: symbol, adjust_start_time: 1, count: 200, end: 'latest', style: 'ticks',
+      })) as Record<string, unknown>;
+      if (Array.isArray(hist.history)) {
+        const ticks: Tick[] = (hist.history as Record<string, unknown>[]).map((h) => ({
+          epoch: Number(h.epoch ?? 0), quote: Number(h.quote ?? 0), symbol,
+        }));
+        if (ticks.length > 0) {
+          this.demoPrice = ticks[ticks.length - 1].quote;
+          this.cb.onHistory(ticks);
+        }
+      }
+    } catch { /* history is best-effort */ }
+    // Then subscribe to live ticks
+    try {
+      await this.sendDemoRequest({ ticks: symbol, subscribe: 1 });
+      this.demoUsingLiveTicks = true;
+      this.cb.onLog('success', `Subscribed to live ticks for ${symbol}.`);
+    } catch (e) {
+      this.cb.onLog('warn', `Failed to subscribe to live ticks: ${e instanceof Error ? e.message : String(e)}. Falling back to simulated.`);
+      this.startDemoTicks();
+    }
+  }
+
+  /** Send a request on the demo quote feed WebSocket. */
+  private sendDemoRequest(payload: Record<string, unknown>): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      if (!this.demoTicksWs || this.demoTicksWs.readyState !== WebSocket.OPEN) {
+        reject(new Error('Demo quote feed not connected.'));
+        return;
+      }
+      const reqId = this.reqId++;
+      this.demoTicksWs.send(JSON.stringify({ ...payload, req_id: reqId }));
+      setTimeout(() => reject(new Error('Demo quote feed request timed out.')), 10000);
+      // Resolve immediately — data arrives via onmessage
+      resolve({ req_id: reqId });
+    });
   }
 
   disconnect(silent = false) {
@@ -142,6 +258,11 @@ export class DerivClient {
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
     if (this.demoTimer) { clearInterval(this.demoTimer); this.demoTimer = null; }
     if (this.demoContractTimer) { clearInterval(this.demoContractTimer); this.demoContractTimer = null; }
+    if (this.demoTicksWs) {
+      try { this.demoTicksWs.close(); } catch { /* noop */ }
+      this.demoTicksWs = null;
+    }
+    this.demoUsingLiveTicks = false;
     if (this.ws) {
       try { this.ws.close(); } catch { /* noop */ }
       this.ws = null;
@@ -298,6 +419,12 @@ export class DerivClient {
   async setSymbol(symbol: string): Promise<void> {
     this.symbol = symbol;
     if (this.isDemo) {
+      if (this.demoUsingLiveTicks && this.demoTicksWs) {
+        // Re-subscribe to live ticks for the new symbol on the demo quote feed
+        this.cb.onLog('info', `Switching live quote feed to ${symbol}.`);
+        void this.sendDemoTickSubscribe(symbol);
+        return;
+      }
       this.demoPrice = DEMO_BASE_PRICES[symbol] ?? 1000;
       this.cb.onLog('info', `Demo symbol set to ${symbol}.`);
       return;
