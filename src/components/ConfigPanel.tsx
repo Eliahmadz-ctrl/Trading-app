@@ -1,6 +1,6 @@
 import { Settings2, RefreshCw } from 'lucide-react';
 import type { GrowthOption, SymbolInfo, TickConditionType, TradingConfig } from '../lib/types';
-import { buildProjection, expectedFinal, fmtMoney, profitTargetAmount, profitTargetValue } from '../lib/engine';
+import { buildProjection, expectedFinal, fmtMoney, fmtPct } from '../lib/engine';
 
 interface Props {
   config: TradingConfig;
@@ -22,10 +22,10 @@ const CONDITIONS: { value: TickConditionType; label: string }[] = [
 ];
 
 export default function ConfigPanel({ config, setConfig, symbols, growthRates, growthSource, onRefreshGrowth, disabled }: Props) {
-  const targetAmt = profitTargetAmount(config.principal, config.targetProfitPct);
-  const targetVal = profitTargetValue(config.principal, config.targetProfitPct);
   const final = expectedFinal(config.principal, config.growthRate, config.totalEntries);
   const preview = buildProjection(config.principal, config.growthRate, Math.min(config.totalEntries, 6));
+  // Per-entry target profit for reference (shown on calculator table): entry 1 uses principal as starting stake
+  const firstEntryTargetProfit = config.principal * config.targetProfitPct / 100;
 
   return (
     <section className="card" aria-label="Trading configuration">
@@ -44,22 +44,6 @@ export default function ConfigPanel({ config, setConfig, symbols, growthRates, g
               <option key={s.symbol} value={s.symbol}>{s.displayName} ({s.symbol})</option>
             ))}
           </select>
-        </div>
-        <div className="field">
-          <label>Accumulator growth rate (from Deriv)</label>
-          <div className="row" style={{ flexWrap: 'nowrap' }}>
-            <select value={config.growthRate} disabled={disabled}
-              onChange={(e) => setConfig({ growthRate: Number(e.target.value) })}
-              style={{ flex: 1 }}>
-              {growthRates.map((g) => (
-                <option key={g.rate} value={g.rate}>{g.label} — {g.source === 'live-api' ? 'Deriv API' : g.source === 'demo' ? 'Demo' : 'Fallback'}</option>
-              ))}
-            </select>
-            <button className="btn btn-sm" onClick={onRefreshGrowth} disabled={disabled} title="Reload growth rates from Deriv">
-              <RefreshCw size={14} />
-            </button>
-          </div>
-          <div className="hint">Loaded live from Deriv <code>contracts_for</code> for the selected symbol. Never hardcoded when the API responds.</div>
         </div>
       </div>
 
@@ -82,6 +66,22 @@ export default function ConfigPanel({ config, setConfig, symbols, growthRates, g
           <input type="number" step="any" value={config.threshold} disabled={disabled || (config.tickCondition !== 'below' && config.tickCondition !== 'above')}
             onChange={(e) => setConfig({ threshold: Number(e.target.value) || 0 })} />
         </div>
+        <div className="field">
+          <label>Growth per entry (%)</label>
+          <div className="row" style={{ flexWrap: 'nowrap' }}>
+            <select value={config.growthRate} disabled={disabled}
+              onChange={(e) => setConfig({ growthRate: Number(e.target.value) })}
+              style={{ flex: 1 }}>
+              {growthRates.map((g) => (
+                <option key={g.rate} value={g.rate}>{g.label} — {g.source === 'live-api' ? 'Deriv API' : g.source === 'demo' ? 'Demo' : 'Fallback'}</option>
+              ))}
+            </select>
+            <button className="btn btn-sm" onClick={onRefreshGrowth} disabled={disabled} title="Reload growth rates from Deriv">
+              <RefreshCw size={14} />
+            </button>
+          </div>
+          <div className="hint">Loaded live from Deriv <code>contracts_for</code> for the selected symbol. Never hardcoded when the API responds.</div>
+        </div>
       </div>
       <p className="hint">The engine evaluates only the most recent consecutive ticks — never random historical ticks.</p>
 
@@ -93,9 +93,10 @@ export default function ConfigPanel({ config, setConfig, symbols, growthRates, g
             onChange={(e) => setConfig({ principal: Math.max(0, Number(e.target.value) || 0) })} />
         </div>
         <div className="field">
-          <label>Target profit (%)</label>
-          <input type="number" min={1} step={1} value={config.targetProfitPct} disabled={disabled}
+          <label>Target profit per entry (%)</label>
+          <input type="number" min={0} step={0.01} value={config.targetProfitPct} disabled={disabled}
             onChange={(e) => setConfig({ targetProfitPct: Math.max(0, Number(e.target.value) || 0) })} />
+          <div className="hint">Each entry's target profit = starting stake × this %. Shown per entry on the calculator table — does not stop the engine.</div>
         </div>
         <div className="field">
           <label>Total successful entries</label>
@@ -105,8 +106,8 @@ export default function ConfigPanel({ config, setConfig, symbols, growthRates, g
       </div>
 
       <div className="calc-box">
-        <div>Profit target = {fmtMoney(config.principal)} × {config.targetProfitPct}% = <strong>{fmtMoney(targetVal)} profit</strong> → stop at <strong>{fmtMoney(targetAmt)}</strong></div>
-        <div style={{ marginTop: 4 }}>Expected final (ideal): <strong>{fmtMoney(final)}</strong> after {config.totalEntries} wins at {(config.growthRate * 100).toFixed(2)}% per entry.</div>
+        <div>Target profit per entry = starting stake × {fmtPct(config.targetProfitPct)} → entry 1: <strong>{fmtMoney(config.principal)} + {fmtMoney(firstEntryTargetProfit)} = {fmtMoney(config.principal + firstEntryTargetProfit)}</strong></div>
+        <div style={{ marginTop: 4 }}>Expected final (ideal): <strong>{fmtMoney(final)}</strong> after {config.totalEntries} wins at {(config.growthRate * 100).toFixed(2)}% per entry — matches the calculator exactly.</div>
       </div>
 
       <h3>Risk guards &amp; exit rules</h3>

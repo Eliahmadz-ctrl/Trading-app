@@ -179,7 +179,7 @@ export class CompoundEngine {
 
   updateConfig(config: TradingConfig) {
     this.config = config;
-    if (this.status === 'idle' || this.status === 'stopped' || this.status === 'completed' || this.status === 'target_hit') {
+    if (this.status === 'idle' || this.status === 'stopped' || this.status === 'completed') {
       this.compoundingBalance = config.principal;
       this.currentStake = config.principal;
     }
@@ -252,7 +252,7 @@ export class CompoundEngine {
   }
 
   stop(reason = 'Stopped by user.'): { ok: boolean } {
-    if (this.status === 'idle' || this.status === 'stopped' || this.status === 'completed' || this.status === 'target_hit') {
+    if (this.status === 'idle' || this.status === 'stopped' || this.status === 'completed') {
       return { ok: false };
     }
     this.status = 'stopped';
@@ -324,13 +324,6 @@ export class CompoundEngine {
     );
 
     // Stopping conditions (checked in priority order)
-    const target = profitTargetAmount(this.config.principal, this.config.targetProfitPct);
-    if (this.compoundingBalance >= target) {
-      this.status = 'target_hit';
-      this.finishedAt = Date.now();
-      this.finishReason = `Profit target reached: balance ${fmtMoney(this.compoundingBalance)} ≥ target ${fmtMoney(target)}.`;
-      return { finished: true, reason: this.finishReason };
-    }
     if (this.successfulEntries >= this.config.totalEntries) {
       this.status = 'completed';
       this.finishedAt = Date.now();

@@ -14,8 +14,7 @@ export type EngineStatus =
   | 'paused'
   | 'stopped'
   | 'emergency'
-  | 'completed'
-  | 'target_hit';
+  | 'completed';
 
 export type TickConditionType = 'below' | 'above' | 'rising' | 'falling' | 'even' | 'odd';
 

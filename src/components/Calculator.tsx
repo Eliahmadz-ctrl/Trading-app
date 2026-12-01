@@ -1,17 +1,16 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Calculator as CalcIcon } from 'lucide-react';
 import { buildProjection, expectedFinal, fmtMoney } from '../lib/engine';
 
-interface Props {
-  principal: number;
-  setPrincipal: (v: number) => void;
-  rate: number; // decimal
-  setRate: (v: number) => void;
-  entries: number;
-  setEntries: (v: number) => void;
-}
+export default function Calculator() {
+  // Independent calculator state — does not sync to the trading config.
+  // Enter your own numbers to see what compound interest would produce.
+  // Growth rate is set on Parameter 1 of the trading config.
+  const [principal, setPrincipal] = useState(10);
+  const [entries, setEntries] = useState(10);
+  const [targetProfitPct, setTargetProfitPct] = useState(20);
+  const rate = 0.05; // default growth rate — editable on Parameter 1, not here
 
-export default function Calculator({ principal, setPrincipal, rate, setRate, entries, setEntries }: Props) {
   const rows = useMemo(() => buildProjection(principal, rate, entries), [principal, rate, entries]);
   const final = useMemo(() => expectedFinal(principal, rate, entries), [principal, rate, entries]);
   const totalProfit = final - principal;
@@ -21,7 +20,7 @@ export default function Calculator({ principal, setPrincipal, rate, setRate, ent
     <section className="card" aria-label="Compound interest calculator">
       <h2><CalcIcon size={17} /> Compound Interest Calculator</h2>
       <p className="muted small" style={{ marginTop: -6, marginBottom: 10 }}>
-        Synced to your trading config. With take-profit at <strong>1× growth</strong>, each winning trade realises exactly this table's profit for that entry.
+        Standalone calculator — enter your own numbers. A = P(1+r)<sup>n</sup>. Independent of the trading config; growth rate is set on Parameter 1.
       </p>
       <div className="three">
         <div className="field">
@@ -31,13 +30,21 @@ export default function Calculator({ principal, setPrincipal, rate, setRate, ent
         </div>
         <div className="field">
           <label>Growth per entry (%)</label>
-          <input type="number" min={0} step={0.1} value={+(rate * 100).toFixed(2)}
-            onChange={(e) => setRate(Math.max(0, Number(e.target.value) || 0) / 100)} />
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ fontWeight: 600 }}>{+(rate * 100).toFixed(2)}%</span>
+            <span className="muted small">set on Parameter 1</span>
+          </span>
         </div>
         <div className="field">
           <label>Total entries</label>
           <input type="number" min={1} max={100} step={1} value={entries}
             onChange={(e) => setEntries(Math.min(100, Math.max(1, Math.floor(Number(e.target.value) || 1))))} />
+        </div>
+        <div className="field">
+          <label>Target profit per entry (%)</label>
+          <input type="number" min={0} step={0.01} value={targetProfitPct}
+            onChange={(e) => setTargetProfitPct(Math.max(0, Number(e.target.value) || 0))} />
+          <div className="hint">Each entry's target profit = starting stake × this %. Shown per entry below — reference only.</div>
         </div>
       </div>
 
@@ -51,17 +58,21 @@ export default function Calculator({ principal, setPrincipal, rate, setRate, ent
       <div className="table-wrap">
         <table>
           <thead>
-            <tr><th>Entry</th><th>Starting amount</th><th>Expected profit</th><th>Ending amount</th></tr>
+            <tr><th>Entry</th><th>Starting amount</th><th>Expected profit</th><th>Target profit per entry</th><th>Ending amount</th></tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
-              <tr key={r.entry}>
-                <td>{r.entry}</td>
-                <td>{fmtMoney(r.start)}</td>
-                <td className="pos">{fmtMoney(r.profit)}</td>
-                <td><strong>{fmtMoney(r.end)}</strong></td>
-              </tr>
-            ))}
+            {rows.map((r) => {
+              const targetProfit = r.start * targetProfitPct / 100;
+              return (
+                <tr key={r.entry}>
+                  <td>{r.entry}</td>
+                  <td>{fmtMoney(r.start)}</td>
+                  <td className="pos">{fmtMoney(r.profit)}</td>
+                  <td>{fmtMoney(targetProfit)}</td>
+                  <td><strong>{fmtMoney(r.end)}</strong></td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

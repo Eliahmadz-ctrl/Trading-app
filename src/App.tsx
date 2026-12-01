@@ -4,7 +4,7 @@ import {
   Plug, Unplug, Wallet, TrendingUp, ListOrdered, Info,
 } from 'lucide-react';
 import { DerivClient } from './lib/deriv';
-import { CompoundEngine, analyseTicks, evaluateCondition, expectedFinal, fmtMoney, fmtPct, profitTargetAmount } from './lib/engine';
+import { CompoundEngine, analyseTicks, evaluateCondition, expectedFinal, fmtMoney, fmtPct } from './lib/engine';
 import type {
   EngineSnapshot, GrowthOption, LogEntry, OpenTrade, SymbolInfo, Tick, TradeRecord, TradingConfig,
 } from './lib/types';
@@ -49,19 +49,6 @@ export default function App() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [connOpen, setConnOpen] = useState(false);
   const [account, setAccount] = useState<string | null>(null);
-
-  // Calculator state — always synced to the trading config so the table
-  // shows exactly what the engine will do. Users can still tweak the
-  // calculator freely to explore scenarios; the next config change re-syncs it.
-  const [calcPrincipal, setCalcPrincipal] = useState(config.principal);
-  const [calcRate, setCalcRate] = useState(config.growthRate);
-  const [calcEntries, setCalcEntries] = useState(config.totalEntries);
-
-  useEffect(() => {
-    setCalcPrincipal(config.principal);
-    setCalcRate(config.growthRate);
-    setCalcEntries(config.totalEntries);
-  }, [config.principal, config.growthRate, config.totalEntries]);
 
   const clientRef = useRef<DerivClient | null>(null);
   const engineRef = useRef<CompoundEngine>(new CompoundEngine(loadConfig()));
@@ -347,7 +334,7 @@ export default function App() {
     engine.updateConfig(configRef.current);
     const res = engine.start();
     if (!res.ok) { addLog('warn', res.reason ?? 'Could not start engine.'); return; }
-    addLog('success', `Engine activated: ${configRef.current.symbol} ACCU @ ${fmtPct(configRef.current.growthRate)}, principal ${fmtMoney(configRef.current.principal)}, target ${fmtMoney(profitTargetAmount(configRef.current.principal, configRef.current.targetProfitPct))}, ${configRef.current.totalEntries} successful entries.`);
+    addLog('success', `Engine activated: ${configRef.current.symbol} ACCU @ ${fmtPct(configRef.current.growthRate)}, principal ${fmtMoney(configRef.current.principal)}, ${configRef.current.totalEntries} successful entries. Per-trade take-profit = stake × growth (matches calculator exactly).`);
     refreshSnapshot();
     // Immediate check in case the condition is already met
     if (engine.onTick(ticksRef.current)) void executeTrade();
@@ -403,7 +390,6 @@ export default function App() {
   const condition = useMemo(() => evaluateCondition(ticks, config), [ticks, config]);
   const snap = snapshot ?? engineRef.current.snapshot();
   const expected = expectedFinal(config.principal, config.growthRate, config.totalEntries);
-  const target = profitTargetAmount(config.principal, config.targetProfitPct);
   const progressPct = Math.min(100, (snap.successfulEntries / Math.max(1, config.totalEntries)) * 100);
   const remaining = Math.max(0, config.totalEntries - snap.successfulEntries);
   const lastTick = ticks[ticks.length - 1];
@@ -417,7 +403,7 @@ export default function App() {
   const engineLabel: Record<string, string> = {
     idle: 'Idle', monitoring: 'Monitoring', waiting_signal: 'Waiting for signal',
     in_position: 'In position', paused: 'Paused', stopped: 'Stopped',
-    emergency: 'Emergency stop', completed: 'Completed', target_hit: 'Target hit',
+    emergency: 'Emergency stop', completed: 'Completed',
   };
 
   return (
@@ -448,8 +434,8 @@ export default function App() {
       {status === 'connected' && (
         <div className="banner warn">Connected without a token — live ticks work, but trading needs authorization. Open <strong>Connect Deriv</strong> and add your API token, or use the demo simulator.</div>
       )}
-      {snap.finishReason && (snap.status === 'completed' || snap.status === 'target_hit' || snap.status === 'stopped' || snap.status === 'emergency') && (
-        <div className={`banner ${snap.status === 'completed' || snap.status === 'target_hit' ? 'success' : 'warn'}`}>
+      {snap.finishReason && (snap.status === 'completed' || snap.status === 'stopped' || snap.status === 'emergency') && (
+        <div className={`banner ${snap.status === 'completed' ? 'success' : 'warn'}`}>
           <strong>{engineLabel[snap.status]}:</strong> {snap.finishReason}{' '}
           <button className="btn btn-sm" onClick={handleReset} style={{ marginLeft: 8 }}>Reset session</button>
         </div>
@@ -564,7 +550,6 @@ export default function App() {
               <div className="stat"><div className="k">Accumulated balance</div><div className="v">{fmtMoney(snap.compoundingBalance)}</div></div>
               <div className="stat"><div className="k">Expected final (ideal)</div><div className="v">{fmtMoney(expected)}</div></div>
               <div className="stat"><div className="k">Remaining entries</div><div className="v">{remaining}</div></div>
-              <div className="stat"><div className="k">Profit target</div><div className="v" style={{ fontSize: 14 }}>{fmtMoney(target)}</div></div>
               <div className="stat"><div className="k">Consecutive losses</div><div className="v">{snap.consecutiveLosses} / {config.maxConsecutiveLosses}</div></div>
             </div>
             {snap.openTrade && (
@@ -606,7 +591,7 @@ export default function App() {
               <li><strong>Losses reduce the balance.</strong> Next stake = compounding balance after the realised result, clamped to min/max stake. Losses never advance entries.</li>
               <li><strong>Rejected/errored purchases</strong> do not change the balance or entry counter.</li>
               <li><strong>Next stake uses settled results only</strong> — never assumed or projected profit.</li>
-              <li><strong>Profit target:</strong> engine stops when the compounding balance reaches principal × (1 + target% / 100).</li>
+              <li><strong>Per-entry target profit:</strong> each entry's target = starting stake × target%. Shown on the calculator table for reference — does not stop the engine.</li>
               <li><strong>Safety pause:</strong> engine pauses after the configured number of consecutive losses.</li>
             </ul>
           </section>
@@ -614,11 +599,7 @@ export default function App() {
 
         {/* Column 3 — Calculator + History + Log */}
         <div className="col">
-          <Calculator
-            principal={calcPrincipal} setPrincipal={setCalcPrincipal}
-            rate={calcRate} setRate={setCalcRate}
-            entries={calcEntries} setEntries={setCalcEntries}
-          />
+          <Calculator />
           <HistoryTable history={engineRef.current.history} openTrade={snap.openTrade} />
           <LogPanel logs={logs} onClear={() => setLogs([])} />
         </div>
