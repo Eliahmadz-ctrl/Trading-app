@@ -1,5 +1,5 @@
 import { Settings2, RefreshCw } from 'lucide-react';
-import type { GrowthOption, SymbolInfo, TickConditionType, TradingConfig } from '../lib/types';
+import type { GrowthOption, SymbolInfo, TradingConfig } from '../lib/types';
 import { buildProjection, expectedFinal, fmtMoney } from '../lib/engine';
 
 interface Props {
@@ -10,18 +10,10 @@ interface Props {
   growthSource: string;
   onRefreshGrowth: () => void;
   disabled: boolean;
+  ticksSinceReset: number;
 }
 
-const CONDITIONS: { value: TickConditionType; label: string }[] = [
-  { value: 'below', label: 'All below threshold' },
-  { value: 'above', label: 'All above threshold' },
-  { value: 'rising', label: 'Strictly rising' },
-  { value: 'falling', label: 'Strictly falling' },
-  { value: 'even', label: 'All even (last digit)' },
-  { value: 'odd', label: 'All odd (last digit)' },
-];
-
-export default function ConfigPanel({ config, setConfig, symbols, growthRates, growthSource, onRefreshGrowth, disabled }: Props) {
+export default function ConfigPanel({ config, setConfig, symbols, growthRates, growthSource, onRefreshGrowth, disabled, ticksSinceReset }: Props) {
   const final = expectedFinal(config.principal, config.targetProfitPct / 100, config.totalEntries);
   const preview = buildProjection(config.principal, config.targetProfitPct / 100, Math.min(config.totalEntries, 6));
   // Per-entry target profit for reference (shown on calculator table): entry 1 uses principal as starting stake
@@ -47,24 +39,18 @@ export default function ConfigPanel({ config, setConfig, symbols, growthRates, g
         </div>
       </div>
 
-      <h3>Parameter 1 — Previous-tick trigger</h3>
+      <h3>Parameter 1 — History tick count trigger</h3>
       <div className="three">
         <div className="field">
-          <label>Previous ticks required</label>
-          <input type="number" min={1} max={20} step={1} value={config.tickCount} disabled={disabled}
-            onChange={(e) => setConfig({ tickCount: Math.min(20, Math.max(1, Math.floor(Number(e.target.value) || 1))) })} />
+          <label>History tick count threshold</label>
+          <input type="number" min={1} max={100} step={1} value={config.historyTickCountThreshold} disabled={disabled}
+            onChange={(e) => setConfig({ historyTickCountThreshold: Math.min(100, Math.max(1, Math.floor(Number(e.target.value) || 1))) })} />
+          <div className="hint">Trade triggers when Deriv's history tick count is at or below this value. Deriv's "History of tick counts" shows how many ticks previous Accumulator contracts lasted — when the current count is ≤ this threshold, the engine initiates the trade.</div>
         </div>
         <div className="field">
-          <label>Condition (all must satisfy)</label>
-          <select value={config.tickCondition} disabled={disabled}
-            onChange={(e) => setConfig({ tickCondition: e.target.value as TickConditionType })}>
-            {CONDITIONS.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
-          </select>
-        </div>
-        <div className="field">
-          <label>Threshold {config.tickCondition === 'below' || config.tickCondition === 'above' ? '(required)' : '(n/a)'}</label>
-          <input type="number" step="any" value={config.threshold} disabled={disabled || (config.tickCondition !== 'below' && config.tickCondition !== 'above')}
-            onChange={(e) => setConfig({ threshold: Number(e.target.value) || 0 })} />
+          <label>Tick count since reset</label>
+          <span style={{ fontWeight: 600, fontFamily: 'monospace' }} id="tick-count-display">{ticksSinceReset}</span>
+          <div className="hint">Live count of Deriv ticks received since the last trade settled (or engine start). Resets to 0 after each trade.</div>
         </div>
         <div className="field">
           <label>Growth rate</label>
@@ -83,7 +69,6 @@ export default function ConfigPanel({ config, setConfig, symbols, growthRates, g
           <div className="hint">Growth rate for the Deriv Accumulator contract (1%–5%). Chosen as an input before the trade is initiated. Loaded live from Deriv <code>contracts_for</code> for the selected symbol — never hardcoded when the API responds.</div>
         </div>
       </div>
-      <p className="hint">The engine evaluates only the most recent consecutive ticks — never random historical ticks.</p>
 
       <h3>Parameters 3–5 — Compounding plan</h3>
       <div className="three">

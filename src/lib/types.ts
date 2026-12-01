@@ -45,9 +45,8 @@ export interface TradingConfig {
   principal: number;
   targetProfitPct: number;
   totalEntries: number;
-  tickCount: number;
-  tickCondition: TickConditionType;
-  threshold: number;
+  /** History tick count threshold (Deriv "History of tick counts"). Trade triggers when current tick count <= this value. */
+  historyTickCountThreshold: number;
   maxStake: number;
   minStake: number;
   maxConsecutiveLosses: number;
@@ -106,15 +105,6 @@ export interface EngineSnapshot {
   finishReason: string | null;
 }
 
-export interface ConditionResult {
-  met: boolean;
-  satisfied: number;
-  total: number;
-  perTick: boolean[];
-  window: number[];
-  description: string;
-}
-
 export interface ProjectionRow {
   entry: number;
   start: number;
@@ -135,9 +125,7 @@ export const DEFAULT_CONFIG: TradingConfig = {
   principal: 10,
   targetProfitPct: 20,
   totalEntries: 10,
-  tickCount: 5,
-  tickCondition: 'rising',
-  threshold: 0,
+  historyTickCountThreshold: 5,
   maxStake: 100,
   minStake: 0.35,
   maxConsecutiveLosses: 3,

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, AlertTriangle, Crosshair, Gauge, Play, Pause, Square, OctagonX,
+  Activity, AlertTriangle, Gauge, Play, Pause, Square, OctagonX,
   Plug, Unplug, Wallet, TrendingUp, ListOrdered, Info,
 } from 'lucide-react';
 import { DerivClient } from './lib/deriv';
-import { CompoundEngine, analyseTicks, evaluateCondition, expectedFinal, fmtMoney, fmtPct } from './lib/engine';
+import { CompoundEngine, analyseTicks, expectedFinal, fmtMoney, fmtPct } from './lib/engine';
 import type {
   EngineSnapshot, GrowthOption, LogEntry, OpenTrade, SymbolInfo, Tick, TradeRecord, TradingConfig,
 } from './lib/types';
@@ -387,14 +387,12 @@ export default function App() {
   /* ---------------- Derived data ---------------- */
 
   const stats = useMemo(() => analyseTicks(ticks), [ticks]);
-  const condition = useMemo(() => evaluateCondition(ticks, config), [ticks, config]);
   const snap = snapshot ?? engineRef.current.snapshot();
-  const expected = expectedFinal(config.principal, config.growthRate, config.totalEntries);
+  const expected = expectedFinal(config.principal, config.targetProfitPct / 100, config.totalEntries);
   const progressPct = Math.min(100, (snap.successfulEntries / Math.max(1, config.totalEntries)) * 100);
   const remaining = Math.max(0, config.totalEntries - snap.successfulEntries);
   const lastTick = ticks[ticks.length - 1];
   const prevTick = ticks[ticks.length - 2];
-  const tickDir = lastTick && prevTick ? (lastTick.quote > prevTick.quote ? 'up' : lastTick.quote < prevTick.quote ? 'down' : 'flat') : 'flat';
 
   const statusLabel: Record<string, string> = {
     disconnected: 'Disconnected', connecting: 'Connecting…', connected: 'Connected (no token)',
@@ -463,7 +461,7 @@ export default function App() {
               <h2 style={{ margin: 0 }}><Activity size={17} /> Live Market — {config.symbol}</h2>
               <span className="muted small">{ticks.length} ticks buffered</span>
             </div>
-            <TickChart ticks={ticks} threshold={config.threshold} condition={config.tickCondition} />
+            <TickChart ticks={ticks} />
             <div className="stat-grid" style={{ marginTop: 10 }}>
               <div className="stat"><div className="k">Last tick</div><div className="v">{stats.last !== null ? stats.last.toFixed(2) : '—'}</div></div>
               <div className="stat"><div className="k">Change</div>
@@ -472,36 +470,7 @@ export default function App() {
                 </div></div>
               <div className="stat"><div className="k">Min / Max</div><div className="v" style={{ fontSize: 13 }}>{stats.min !== null ? `${stats.min.toFixed(2)} / ${stats.max!.toFixed(2)}` : '—'}</div></div>
               <div className="stat"><div className="k">Trend (buffer)</div><div className="v" style={{ fontSize: 13 }}>{stats.trend} · ↑{stats.rising} ↓{stats.falling}</div></div>
-              <div className="stat"><div className="k">Even / Odd digits</div><div className="v" style={{ fontSize: 13 }}>{stats.even} / {stats.odd}</div></div>
-              <div className="stat"><div className="k">Average</div><div className="v" style={{ fontSize: 13 }}>{stats.avg !== null ? stats.avg.toFixed(2) : '—'}</div></div>
             </div>
-
-            <h3>Qualifying tick condition (live)</h3>
-            <p className="muted" style={{ margin: '0 0 6px' }}>
-              Trigger: <strong>{condition.description}</strong> —{' '}
-              <span className={condition.met ? 'pos' : 'warn-t'}><strong>{condition.met ? 'MET ✓' : `waiting (${condition.satisfied}/${condition.total})`}</strong></span>
-            </p>
-            <div className="cond-window" aria-label="Condition window">
-              {condition.window.length === 0 ? (
-                <span className="muted small">Waiting for ticks…</span>
-              ) : (
-                condition.window.map((q, i) => (
-                  <span key={i} className={`cond-chip ${condition.perTick[i] ? 'pass' : 'fail'}`}>
-                    {q.toFixed(2)}<br /><span style={{ fontSize: 10 }}>{condition.perTick[i] ? '✓' : '✗'}</span>
-                  </span>
-                ))
-              )}
-            </div>
-            {(config.tickCondition === 'below' || config.tickCondition === 'above') && (
-              <div className="row">
-                <button className="btn btn-sm" disabled={!lastTick}
-                  onClick={() => lastTick && setConfig({ threshold: Math.round(lastTick.quote * 100) / 100 })}>
-                  <Crosshair size={13} /> Set threshold to current price ({lastTick ? lastTick.quote.toFixed(2) : '—'})
-                </button>
-                <span className="muted small">Last tick dir: {tickDir}</span>
-              </div>
-            )}
-
             <h3>Recent ticks</h3>
             <div className="tick-list" aria-label="Recent tick feed">
               {ticks.slice(-12).reverse().map((t, i) => {
@@ -530,6 +499,7 @@ export default function App() {
             growthSource={growthSource}
             onRefreshGrowth={() => void refreshGrowth(config.symbol)}
             disabled={configLocked}
+            ticksSinceReset={engineRef.current.ticksSinceReset}
           />
 
           <section className="card" aria-label="Compounding progress">

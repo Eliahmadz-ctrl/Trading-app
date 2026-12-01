@@ -3,11 +3,9 @@ import type { Tick } from '../lib/types';
 
 interface Props {
   ticks: Tick[];
-  threshold: number | null;
-  condition: string;
 }
 
-export default function TickChart({ ticks, threshold, condition }: Props) {
+export default function TickChart({ ticks }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -34,10 +32,6 @@ export default function TickChart({ ticks, threshold, condition }: Props) {
     const quotes = data.map((t) => t.quote);
     let min = Math.min(...quotes);
     let max = Math.max(...quotes);
-    if (threshold !== null && (condition === 'below' || condition === 'above')) {
-      min = Math.min(min, threshold);
-      max = Math.max(max, threshold);
-    }
     const pad = (max - min) * 0.12 || 1;
     min -= pad; max += pad;
     const x = (i: number) => (i / (data.length - 1)) * (w - 16) + 8;
@@ -49,17 +43,6 @@ export default function TickChart({ ticks, threshold, condition }: Props) {
     for (let i = 1; i < 4; i++) {
       const gy = (h / 4) * i;
       ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
-    }
-
-    // Threshold line
-    if (threshold !== null && (condition === 'below' || condition === 'above')) {
-      ctx.strokeStyle = '#f59e0b';
-      ctx.setLineDash([6, 4]);
-      ctx.beginPath(); ctx.moveTo(0, y(threshold)); ctx.lineTo(w, y(threshold)); ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = '#f59e0b';
-      ctx.font = '11px sans-serif';
-      ctx.fillText(`Threshold ${threshold}`, 8, y(threshold) - 5);
     }
 
     // Line
@@ -91,7 +74,7 @@ export default function TickChart({ ticks, threshold, condition }: Props) {
     ctx.font = '11px sans-serif';
     ctx.fillText(`Min ${min.toFixed(2)}`, 8, h - 4);
     ctx.fillText(`Max ${max.toFixed(2)}`, w - 70, 14);
-  }, [ticks, threshold, condition]);
+  }, [ticks]);
 
   return <canvas ref={ref} className="chart" aria-label="Live tick chart" />;
 }

@@ -1,5 +1,4 @@
 import type {
-  ConditionResult,
   EngineSnapshot,
   EngineStatus,
   ProjectionRow,
@@ -52,53 +51,6 @@ export function profitTargetAmount(principal: number, targetProfitPct: number): 
 
 export function profitTargetValue(principal: number, targetProfitPct: number): number {
   return (principal * targetProfitPct) / 100;
-}
-
-/* ------------------------------------------------------------------ */
-/* Tick-condition evaluation                                           */
-/* ------------------------------------------------------------------ */
-
-export function evaluateCondition(ticks: Tick[], config: TradingConfig): ConditionResult {
-  const n = config.tickCount;
-  const quotes = ticks.map((t) => t.quote);
-  const window = quotes.slice(-n);
-
-  const describe = (): string => {
-    switch (config.tickCondition) {
-      case 'below': return `last ${n} ticks ALL below ${config.threshold}`;
-      case 'above': return `last ${n} ticks ALL above ${config.threshold}`;
-      case 'rising': return `last ${n} ticks strictly rising`;
-      case 'falling': return `last ${n} ticks strictly falling`;
-      case 'even': return `last ${n} ticks ALL even (last digit)`;
-      case 'odd': return `last ${n} ticks ALL odd (last digit)`;
-    }
-  };
-
-  if (window.length < n) {
-    return { met: false, satisfied: window.length, total: n, perTick: [], window, description: describe() };
-  }
-
-  const perTick: boolean[] = [];
-  if (config.tickCondition === 'below') {
-    for (const q of window) perTick.push(q < config.threshold);
-  } else if (config.tickCondition === 'above') {
-    for (const q of window) perTick.push(q > config.threshold);
-  } else if (config.tickCondition === 'rising') {
-    // first tick in window is the baseline; each subsequent must exceed previous
-    perTick.push(true);
-    for (let i = 1; i < window.length; i++) perTick.push(window[i] > window[i - 1]);
-  } else if (config.tickCondition === 'falling') {
-    perTick.push(true);
-    for (let i = 1; i < window.length; i++) perTick.push(window[i] < window[i - 1]);
-  } else if (config.tickCondition === 'even' || config.tickCondition === 'odd') {
-    for (const q of window) {
-      const lastDigit = Math.abs(Math.round(q * 100)) % 10;
-      perTick.push(config.tickCondition === 'even' ? lastDigit % 2 === 0 : lastDigit % 2 === 1);
-    }
-  }
-
-  const satisfied = perTick.filter(Boolean).length;
-  return { met: satisfied === n, satisfied, total: n, perTick, window, description: describe() };
 }
 
 /* ------------------------------------------------------------------ */
@@ -167,6 +119,7 @@ export class CompoundEngine {
   totalProfit = 0;
   consecutiveLosses = 0;
   openTrade: import('./types').OpenTrade | null = null;
+  ticksSinceReset = 0; // counts Deriv ticks since last reset (trade settle or engine start)
   startedAt: number | null = null;
   finishedAt: number | null = null;
   finishReason: string | null = null;
@@ -219,6 +172,7 @@ export class CompoundEngine {
     this.lastProfit = null;
     this.totalProfit = 0;
     this.consecutiveLosses = 0;
+    this.ticksSinceReset = 0;
     this.openTrade = null;
     this.startedAt = null;
     this.finishedAt = null;
@@ -272,12 +226,15 @@ export class CompoundEngine {
     return this.status === 'monitoring' || this.status === 'waiting_signal' || this.status === 'in_position';
   }
 
-  /** Called on every tick. Returns true when a trade should be attempted now. */
+  /** Called on every tick. Returns true when a trade should be attempted now.
+   * Trigger fires when the Deriv history tick count is at or below the user's threshold. */
   onTick(ticks: Tick[]): boolean {
     if (this.status !== 'waiting_signal') return false;
     if (this.openTrade) return false;
-    const result = evaluateCondition(ticks, this.config);
-    if (!result.met) return false;
+    // Increment tick counter on every incoming tick
+    this.ticksSinceReset++;
+    // Trade triggers when current tick count is at or below the user's threshold
+    if (this.ticksSinceReset > this.config.historyTickCountThreshold) return false;
     // Guard rails before signalling a trade
     if (this.currentStake < this.config.minStake) return false;
     if (this.currentStake > this.config.maxStake) return false;
@@ -316,6 +273,8 @@ export class CompoundEngine {
     // Compounding balance moves ONLY by the realised profit/loss.
     this.compoundingBalance = Math.max(0, this.compoundingBalance + record.profit);
     this.history.unshift(record);
+    // Reset tick counter after each trade settles so the next cycle starts fresh
+    this.ticksSinceReset = 0;
 
     // Next stake = current compounding balance, clamped to guards.
     this.currentStake = Math.min(
