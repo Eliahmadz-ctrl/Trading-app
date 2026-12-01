@@ -50,7 +50,7 @@ export interface TradingConfig {
   maxStake: number;
   minStake: number;
   maxConsecutiveLosses: number;
-  /** sell open accumulator when contract profit >= stake * growthRate * multiple */
+  /** sell open accumulator when contract profit >= stake * (targetProfitPct/100) * multiple */
   takeProfitMultiple: number;
   /** sell open accumulator after this many ticks if still open (0 = never) */
   maxHoldTicks: number;

@@ -137,7 +137,7 @@ export default function App() {
     const open = engine.openTrade;
     if (!open) return;
     const cfg = configRef.current;
-    const takeProfit = open.stake * open.growthRate * cfg.takeProfitMultiple;
+    const takeProfit = open.stake * (cfg.targetProfitPct / 100) * cfg.takeProfitMultiple;
     if (profit >= takeProfit) {
       addLog('trade', `Per-trade take-profit hit (${fmtMoney(profit)} ≥ ${fmtMoney(takeProfit)}). Selling…`);
       void sellOpenTrade('take-profit');
