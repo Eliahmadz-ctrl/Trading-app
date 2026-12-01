@@ -24,6 +24,14 @@ export default function Calculator() {
       </p>
       <div className="three">
         <div className="field">
+          <label>Growth per entry (%)</label>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ fontWeight: 600 }}>{+(rate * 100).toFixed(2)}%</span>
+            <span className="muted small">set on Parameter 1</span>
+          </span>
+          <div className="hint">Growth rate is set on Parameter 1 of the trading config — not editable here. The calculator compounds every entry at this rate: entry N starts where entry N−1 ended.</div>
+        </div>
+        <div className="field">
           <label>Initial principal ($)</label>
           <input type="number" min={0} step={0.01} value={principal}
             onChange={(e) => setPrincipal(Math.max(0, Number(e.target.value) || 0))} />
