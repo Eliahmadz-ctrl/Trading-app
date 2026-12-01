@@ -67,7 +67,7 @@ export default function ConfigPanel({ config, setConfig, symbols, growthRates, g
             onChange={(e) => setConfig({ threshold: Number(e.target.value) || 0 })} />
         </div>
         <div className="field">
-          <label>Growth per entry (%)</label>
+          <label>Growth rate</label>
           <div className="row" style={{ flexWrap: 'nowrap' }}>
             <select value={config.growthRate} disabled={disabled}
               onChange={(e) => setConfig({ growthRate: Number(e.target.value) })}
@@ -80,7 +80,7 @@ export default function ConfigPanel({ config, setConfig, symbols, growthRates, g
               <RefreshCw size={14} />
             </button>
           </div>
-          <div className="hint">Loaded live from Deriv <code>contracts_for</code> for the selected symbol. Never hardcoded when the API responds.</div>
+          <div className="hint">Growth rate for the Deriv Accumulator contract (1%–5%). Chosen as an input before the trade is initiated. Loaded live from Deriv <code>contracts_for</code> for the selected symbol — never hardcoded when the API responds.</div>
         </div>
       </div>
       <p className="hint">The engine evaluates only the most recent consecutive ticks — never random historical ticks.</p>

@@ -24,12 +24,12 @@ export default function Calculator() {
       </p>
       <div className="three">
         <div className="field">
-          <label>Growth per entry (%)</label>
+          <label>Growth rate</label>
           <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ fontWeight: 600 }}>{+(rate * 100).toFixed(2)}%</span>
             <span className="muted small">set on Parameter 1</span>
           </span>
-          <div className="hint">Growth rate is set on Parameter 1 of the trading config — not editable here. The calculator compounds every entry at this rate: entry N starts where entry N−1 ended.</div>
+          <div className="hint">Growth rate for the Deriv Accumulator contract (1%–5%), chosen before the trade is initiated. Set on Parameter 1 of the trading config — display-only here. Every entry compounds at this rate: entry N starts where entry N−1 ended.</div>
         </div>
         <div className="field">
           <label>Initial principal ($)</label>
