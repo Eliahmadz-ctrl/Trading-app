@@ -9,6 +9,7 @@ export default function Calculator() {
   const [principal, setPrincipal] = useState(10);
   const rate = 0.05;
   const [entries, setEntries] = useState(10);
+  const [targetProfitPct, setTargetProfitPct] = useState(20);
 
   const rows = useMemo(() => buildProjection(principal, rate, entries), [principal, entries]);
   const final = useMemo(() => expectedFinal(principal, rate, entries), [principal, rate, entries]);
@@ -32,6 +33,12 @@ export default function Calculator() {
           <input type="number" min={1} max={100} step={1} value={entries}
             onChange={(e) => setEntries(Math.min(100, Math.max(1, Math.floor(Number(e.target.value) || 1))))} />
         </div>
+        <div className="field">
+          <label>Target profit per entry (%)</label>
+          <input type="number" min={0} step={0.01} value={targetProfitPct}
+            onChange={(e) => setTargetProfitPct(Math.max(0, Number(e.target.value) || 0))} />
+          <div className="hint">Each entry's target profit = starting stake × this %. Shown per entry below — reference only.</div>
+        </div>
       </div>
 
       <div className="stat-grid" style={{ marginBottom: 10 }}>
@@ -44,17 +51,21 @@ export default function Calculator() {
       <div className="table-wrap">
         <table>
           <thead>
-            <tr><th>Entry</th><th>Starting amount</th><th>Expected profit</th><th>Ending amount</th></tr>
+            <tr><th>Entry</th><th>Starting amount</th><th>Expected profit</th><th>Target profit per entry</th><th>Ending amount</th></tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
-              <tr key={r.entry}>
-                <td>{r.entry}</td>
-                <td>{fmtMoney(r.start)}</td>
-                <td className="pos">{fmtMoney(r.profit)}</td>
-                <td><strong>{fmtMoney(r.end)}</strong></td>
-              </tr>
-            ))}
+            {rows.map((r) => {
+              const targetProfit = r.start * targetProfitPct / 100;
+              return (
+                <tr key={r.entry}>
+                  <td>{r.entry}</td>
+                  <td>{fmtMoney(r.start)}</td>
+                  <td className="pos">{fmtMoney(r.profit)}</td>
+                  <td>{fmtMoney(targetProfit)}</td>
+                  <td><strong>{fmtMoney(r.end)}</strong></td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
