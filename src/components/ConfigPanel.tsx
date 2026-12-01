@@ -23,7 +23,7 @@ const CONDITIONS: { value: TickConditionType; label: string }[] = [
 
 export default function ConfigPanel({ config, setConfig, symbols, growthRates, growthSource, onRefreshGrowth, disabled }: Props) {
   const final = expectedFinal(config.principal, config.targetProfitPct / 100, config.totalEntries);
-  const preview = buildProjection(config.principal, config.growthRate, Math.min(config.totalEntries, 6));
+  const preview = buildProjection(config.principal, config.targetProfitPct / 100, Math.min(config.totalEntries, 6));
   // Per-entry target profit for reference (shown on calculator table): entry 1 uses principal as starting stake
   const firstEntryTargetProfit = config.principal * config.targetProfitPct / 100;
 
