@@ -206,6 +206,7 @@ export default function App() {
       onStatus: (s) => {
         setStatus(s);
         if (s === 'authorized' || s === 'demo') setAccount(client.account ?? (s === 'demo' ? 'Demo account' : null));
+        if (s === 'failed' || s === 'disconnected') setAccount(null);
       },
       onTick: (tick) => {
         ticksRef.current = [...ticksRef.current.slice(-499), tick];
@@ -277,13 +278,18 @@ export default function App() {
     if (!client) return;
     try { localStorage.setItem(APPID_KEY, appId); } catch { /* ignore */ }
     try { localStorage.setItem(TOKEN_KEY, token); } catch { /* ignore */ }
-    await client.connectLive(appId, token || undefined);
-    const syms = await client.getActiveSymbols();
-    setSymbols(syms);
-    await client.setSymbol(configRef.current.symbol);
-    await refreshGrowth(configRef.current.symbol);
-    const stmt = await client.getStatement(20);
-    if (stmt.length > 0) addLog('info', `Loaded ${stmt.length} recent account transaction(s) from Deriv statement.`);
+    try {
+      await client.connectLive(appId, token || undefined);
+      const syms = await client.getActiveSymbols();
+      setSymbols(syms);
+      await client.setSymbol(configRef.current.symbol);
+      await refreshGrowth(configRef.current.symbol);
+      const stmt = await client.getStatement(20);
+      if (stmt.length > 0) addLog('info', `Loaded ${stmt.length} recent account transaction(s) from Deriv statement.`);
+    } catch (e) {
+      addLog('error', `Live connection failed: ${e instanceof Error ? e.message : String(e)}`);
+      throw e;
+    }
   }, [addLog, refreshGrowth]);
 
   const handleConnectDemo = useCallback(async () => {

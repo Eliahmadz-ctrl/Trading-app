@@ -46,6 +46,8 @@ export class DerivClient {
   private demoContractTimer: ReturnType<typeof setInterval> | null = null;
   private proposalSeq = 1;
   private accountId: string | null = null;
+  private reconnectAttempts = 0;
+  private maxReconnectAttempts = 5;
 
   get account() { return this.accountId; }
 
@@ -63,6 +65,7 @@ export class DerivClient {
     this.token = token?.trim() || null;
     this.mode = 'live';
     this.shouldReconnect = true;
+    this.reconnectAttempts = 0;
     this.cb.onStatus('connecting');
     this.cb.onLog('info', `Connecting to Deriv WebSocket (app_id ${this.appId})…`);
 
@@ -85,11 +88,18 @@ export class DerivClient {
         this.ws = null;
         this.pending.clear();
         if (this.shouldReconnect && this.mode === 'live') {
-          this.cb.onStatus('connecting');
-          this.cb.onLog('warn', 'Connection closed. Reconnecting in 3s…');
-          this.reconnectTimer = setTimeout(() => {
-            if (this.shouldReconnect) this.connectLive(this.appId, this.token ?? undefined).catch(() => {});
-          }, 3000);
+          this.reconnectAttempts++;
+          if (this.reconnectAttempts <= this.maxReconnectAttempts) {
+            this.cb.onStatus('connecting');
+            this.cb.onLog('warn', `Connection closed. Reconnecting in 3s (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})…`);
+            this.reconnectTimer = setTimeout(() => {
+              if (this.shouldReconnect) this.connectLive(this.appId, this.token ?? undefined).catch(() => {});
+            }, 3000);
+          } else {
+            this.shouldReconnect = false;
+            this.cb.onStatus('failed');
+            this.cb.onLog('error', 'Connection failed after multiple attempts. Please check your internet connection and try again.');
+          }
         } else if (this.mode === 'live') {
           this.cb.onStatus('disconnected');
         }
