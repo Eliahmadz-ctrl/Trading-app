@@ -5,13 +5,13 @@ import { buildProjection, expectedFinal, fmtMoney } from '../lib/engine';
 export default function Calculator() {
   // Independent calculator state — does not sync to the trading config.
   // Enter your own numbers to see what compound interest would produce.
-  // Growth rate is fixed at 5% for the projection (set on Parameter 1 for live trading).
+  // Growth rate comes from the Target profit per entry (%) input — independent of Parameter 1.
   const [principal, setPrincipal] = useState(10);
-  const rate = 0.05;
   const [entries, setEntries] = useState(10);
   const [targetProfitPct, setTargetProfitPct] = useState(20);
+  const rate = targetProfitPct / 100;
 
-  const rows = useMemo(() => buildProjection(principal, rate, entries), [principal, entries]);
+  const rows = useMemo(() => buildProjection(principal, rate, entries), [principal, rate, entries]);
   const final = useMemo(() => expectedFinal(principal, rate, entries), [principal, rate, entries]);
   const totalProfit = final - principal;
   const returnPct = principal > 0 ? (totalProfit / principal) * 100 : 0;
@@ -37,7 +37,7 @@ export default function Calculator() {
           <label>Target profit per entry (%)</label>
           <input type="number" min={0} step={0.01} value={targetProfitPct}
             onChange={(e) => setTargetProfitPct(Math.max(0, Number(e.target.value) || 0))} />
-          <div className="hint">Each entry's target profit = starting stake × this %. Shown per entry below — reference only.</div>
+          <div className="hint">Each entry's target profit = starting stake × this %. This % also drives the compounding growth rate (A = P(1+r)^n). Reference only — does not stop the engine.</div>
         </div>
       </div>
 
