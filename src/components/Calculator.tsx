@@ -5,12 +5,12 @@ import { buildProjection, expectedFinal, fmtMoney } from '../lib/engine';
 export default function Calculator() {
   // Independent calculator state — does not sync to the trading config.
   // Enter your own numbers to see what compound interest would produce.
+  // Growth rate is fixed at 5% for the projection (set on Parameter 1 for live trading).
   const [principal, setPrincipal] = useState(10);
-  const [rate, setRate] = useState(0.05); // independent growth rate input — not synced to Parameter 1
+  const rate = 0.05;
   const [entries, setEntries] = useState(10);
-  const [targetProfitPct, setTargetProfitPct] = useState(20);
 
-  const rows = useMemo(() => buildProjection(principal, rate, entries), [principal, rate, entries]);
+  const rows = useMemo(() => buildProjection(principal, rate, entries), [principal, entries]);
   const final = useMemo(() => expectedFinal(principal, rate, entries), [principal, rate, entries]);
   const totalProfit = final - principal;
   const returnPct = principal > 0 ? (totalProfit / principal) * 100 : 0;
@@ -28,21 +28,9 @@ export default function Calculator() {
             onChange={(e) => setPrincipal(Math.max(0, Number(e.target.value) || 0))} />
         </div>
         <div className="field">
-          <label>Growth rate (%)</label>
-          <input type="number" min={0} step={0.01} value={+(rate * 100).toFixed(2)}
-            onChange={(e) => setRate(Math.max(0, Number(e.target.value) || 0) / 100)} />
-          <div className="hint">Independent input — not synced to Parameter 1 of the trading config.</div>
-        </div>
-        <div className="field">
           <label>Total entries</label>
           <input type="number" min={1} max={100} step={1} value={entries}
             onChange={(e) => setEntries(Math.min(100, Math.max(1, Math.floor(Number(e.target.value) || 1))))} />
-        </div>
-        <div className="field">
-          <label>Target profit per entry (%)</label>
-          <input type="number" min={0} step={0.01} value={targetProfitPct}
-            onChange={(e) => setTargetProfitPct(Math.max(0, Number(e.target.value) || 0))} />
-          <div className="hint">Each entry's target profit = starting stake × this %. Shown per entry below — reference only.</div>
         </div>
       </div>
 
@@ -56,21 +44,17 @@ export default function Calculator() {
       <div className="table-wrap">
         <table>
           <thead>
-            <tr><th>Entry</th><th>Starting amount</th><th>Expected profit</th><th>Target profit per entry</th><th>Ending amount</th></tr>
+            <tr><th>Entry</th><th>Starting amount</th><th>Expected profit</th><th>Ending amount</th></tr>
           </thead>
           <tbody>
-            {rows.map((r) => {
-              const targetProfit = r.start * targetProfitPct / 100;
-              return (
-                <tr key={r.entry}>
-                  <td>{r.entry}</td>
-                  <td>{fmtMoney(r.start)}</td>
-                  <td className="pos">{fmtMoney(r.profit)}</td>
-                  <td>{fmtMoney(targetProfit)}</td>
-                  <td><strong>{fmtMoney(r.end)}</strong></td>
-                </tr>
-              );
-            })}
+            {rows.map((r) => (
+              <tr key={r.entry}>
+                <td>{r.entry}</td>
+                <td>{fmtMoney(r.start)}</td>
+                <td className="pos">{fmtMoney(r.profit)}</td>
+                <td><strong>{fmtMoney(r.end)}</strong></td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
