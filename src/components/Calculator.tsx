@@ -5,11 +5,10 @@ import { buildProjection, expectedFinal, fmtMoney } from '../lib/engine';
 export default function Calculator() {
   // Independent calculator state — does not sync to the trading config.
   // Enter your own numbers to see what compound interest would produce.
-  // Growth rate is set on Parameter 1 of the trading config.
   const [principal, setPrincipal] = useState(10);
   const [entries, setEntries] = useState(10);
   const [targetProfitPct, setTargetProfitPct] = useState(20);
-  const rate = 0.05; // default growth rate — editable on Parameter 1, not here
+  const rate = 0.05; // internal growth rate for compound math only — not shown, not synced
 
   const rows = useMemo(() => buildProjection(principal, rate, entries), [principal, rate, entries]);
   const final = useMemo(() => expectedFinal(principal, rate, entries), [principal, rate, entries]);
@@ -20,17 +19,9 @@ export default function Calculator() {
     <section className="card" aria-label="Compound interest calculator">
       <h2><CalcIcon size={17} /> Compound Interest Calculator</h2>
       <p className="muted small" style={{ marginTop: -6, marginBottom: 10 }}>
-        Standalone calculator — enter your own numbers. A = P(1+r)<sup>n</sup>. Independent of the trading config; growth rate is set on Parameter 1.
+        Standalone calculator — enter your own numbers. A = P(1+r)<sup>n</sup>. Independent of the trading config.
       </p>
       <div className="three">
-        <div className="field">
-          <label>Growth rate</label>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ fontWeight: 600 }}>{+(rate * 100).toFixed(2)}%</span>
-            <span className="muted small">set on Parameter 1</span>
-          </span>
-          <div className="hint">Growth rate for the Deriv Accumulator contract (1%–5%), chosen before the trade is initiated. Set on Parameter 1 of the trading config — display-only here. Every entry compounds at this rate: entry N starts where entry N−1 ended.</div>
-        </div>
         <div className="field">
           <label>Initial principal ($)</label>
           <input type="number" min={0} step={0.01} value={principal}
