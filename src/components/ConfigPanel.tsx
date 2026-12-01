@@ -1,6 +1,6 @@
 import { Settings2, RefreshCw } from 'lucide-react';
 import type { GrowthOption, SymbolInfo, TickConditionType, TradingConfig } from '../lib/types';
-import { buildProjection, expectedFinal, fmtMoney, fmtPct } from '../lib/engine';
+import { buildProjection, expectedFinal, fmtMoney } from '../lib/engine';
 
 interface Props {
   config: TradingConfig;
@@ -22,7 +22,7 @@ const CONDITIONS: { value: TickConditionType; label: string }[] = [
 ];
 
 export default function ConfigPanel({ config, setConfig, symbols, growthRates, growthSource, onRefreshGrowth, disabled }: Props) {
-  const final = expectedFinal(config.principal, config.growthRate, config.totalEntries);
+  const final = expectedFinal(config.principal, config.targetProfitPct / 100, config.totalEntries);
   const preview = buildProjection(config.principal, config.growthRate, Math.min(config.totalEntries, 6));
   // Per-entry target profit for reference (shown on calculator table): entry 1 uses principal as starting stake
   const firstEntryTargetProfit = config.principal * config.targetProfitPct / 100;
@@ -106,8 +106,8 @@ export default function ConfigPanel({ config, setConfig, symbols, growthRates, g
       </div>
 
       <div className="calc-box">
-        <div>Target profit per entry = starting stake × {fmtPct(config.targetProfitPct)} → entry 1: <strong>{fmtMoney(config.principal)} + {fmtMoney(firstEntryTargetProfit)} = {fmtMoney(config.principal + firstEntryTargetProfit)}</strong></div>
-        <div style={{ marginTop: 4 }}>Expected final (ideal): <strong>{fmtMoney(final)}</strong> after {config.totalEntries} wins at {(config.growthRate * 100).toFixed(2)}% per entry — matches the calculator exactly.</div>
+        <div>Target profit per entry = starting stake × {config.targetProfitPct}% → entry 1: <strong>{fmtMoney(config.principal)} + {fmtMoney(firstEntryTargetProfit)} = {fmtMoney(config.principal + firstEntryTargetProfit)}</strong></div>
+        <div style={{ marginTop: 4 }}>Expected final (ideal): <strong>{fmtMoney(final)}</strong> after {config.totalEntries} wins at {config.targetProfitPct}% per entry.</div>
       </div>
 
       <h3>Risk guards &amp; exit rules</h3>
