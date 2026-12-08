@@ -58,6 +58,8 @@ export type AccountDTO = {
   status: string;
   lastError: string | null;
   lastSyncAt: string | null;
+  /** Which Deriv API accepted the token: "v1" or "legacy". */
+  api: string;
 };
 
 export type ConfigDTO = Omit<BotConfig, "updatedAt"> & { updatedAt: string };

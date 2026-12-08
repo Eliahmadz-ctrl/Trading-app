@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 import type { Tick } from "@/lib/analysis";
-import { DerivRestError, PUBLIC_WS, requestDerivOtp } from "@/lib/deriv-v1";
+import { PUBLIC_WS, requestDerivOtp } from "@/lib/deriv-v1";
+import { DerivError } from "@/lib/deriv-auth";
 
 /**
  * Deriv Options API v1 — WebSocket surface.
@@ -37,14 +38,7 @@ export function derivEndpoints(): string[] {
   return override ? [override] : [PUBLIC_WS];
 }
 
-export class DerivError extends Error {
-  code: string;
-  constructor(message: string, code = "deriv_error") {
-    super(message);
-    this.name = "DerivError";
-    this.code = code;
-  }
-}
+export { DerivError };
 
 function asNumber(value: unknown, fallback = 0): number {
   const n = typeof value === "string" ? Number(value) : typeof value === "number" ? value : NaN;
@@ -248,20 +242,10 @@ export type DerivContractState = {
 
 /** Any trade-capable call needs an OTP URL scoped to the account. */
 async function tradingSocket(token: string, accountId: string): Promise<DerivSocket> {
-  let url: string;
-  try {
-    url = await requestDerivOtp(token, accountId);
-  } catch (error) {
-    if (error instanceof DerivRestError) {
-      throw new DerivError(
-        error.status === 401
-          ? "Deriv rejected the token — check it has the trade scope and is not expired"
-          : error.message,
-        error.code,
-      );
-    }
-    throw error;
-  }
+  // Keep Deriv's own message and status: callers explain the failure from it,
+  // and a rewritten "rejected the token" hides whether it was the token, the
+  // app id or the OTP endpoint that refused.
+  const url = await requestDerivOtp(token, accountId);
   return DerivSocket.connect(url);
 }
 

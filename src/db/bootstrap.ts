@@ -128,6 +128,8 @@ const STATEMENTS = [
   // ---- migrations -------------------------------------------------------
   // v1 options API stores an explicit account id + its display alias.
   sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS login_id_alias text`,
+  // which Deriv API (v1 | legacy) accepted the token — drives call routing
+  sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS api text NOT NULL DEFAULT 'legacy'`,
 ];
 
 /** DDL statements, exposed so non-Postgres drivers (PGlite) can replay them. */

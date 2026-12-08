@@ -1,26 +1,33 @@
 /**
- * Verifies v1 account discovery against scripts/mock-deriv-v1.mjs:
- * list → demo/real split → type-locked pick. Run:
- *   npx tsx scripts/verify-accounts.ts
+ * Verifies token routing against scripts/mock-deriv-v1.mjs, which enforces both
+ * Deriv auth models:
+ *
+ *   ory_at_…  → accepted as a Bearer token by the v1 REST API
+ *   legacy-…  → rejected by v1, accepted by the legacy `{ authorize }` socket
+ *
+ * Run: DERIV_API_BASE=http://127.0.0.1:4012 DERIV_APP_ID=1089 \
+ *        DERIV_LEGACY_WS_URL=ws://127.0.0.1:4011 npx tsx scripts/verify-accounts.ts
  */
 import { pickAccount, resolveDerivAccounts } from "../src/lib/deriv-accounts";
 
+const V1_TOKEN = process.env.MOCK_V1_TOKEN ?? "ory_at_mock_access_token";
+const LEGACY_TOKEN = process.env.MOCK_LEGACY_TOKEN ?? "legacy-pat-0001";
+
 async function main() {
-  const set = await resolveDerivAccounts("mock-token");
-  console.log("available:", set.available.map((row) => `${row.accountId}:${row.accountType}`));
-  console.log("demo:", set.demo?.accountId, "real:", set.real?.accountId);
+  // ---- an OAuth-style token resolves over v1 -----------------------------
+  const v1 = await resolveDerivAccounts(V1_TOKEN);
+  console.log("v1 token →", v1.api, v1.available.map((row) => `${row.accountId}:${row.accountType}`));
+  if (v1.api !== "v1") throw new Error("OAuth-style token should resolve over v1");
+  if (v1.demo?.accountId !== "VRTC900011") throw new Error("demo pick wrong");
+  if (v1.real?.accountId !== "CR900022") throw new Error("real pick wrong");
 
-  const demo = pickAccount(set, "demo");
-  const real = pickAccount(set, "real");
-  console.log("picked demo:", demo.accountId, "picked real:", real.accountId);
-
-  if (demo.accountId !== "VRTC900011") throw new Error("demo pick wrong");
-  if (real.accountId !== "CR900022") throw new Error("real pick wrong");
-  if (demo.accountType !== "demo" || real.accountType !== "real") throw new Error("type mismatch");
+  const demo = pickAccount(v1, "demo");
+  const real = pickAccount(v1, "real");
+  console.log("picked:", demo.accountId, "/", real.accountId);
 
   // A token that only exposes a real account must not satisfy demo mode.
   try {
-    pickAccount({ demo: null, real: set.real, available: set.available }, "demo");
+    pickAccount({ api: v1.api, demo: null, real: v1.real, available: v1.available }, "demo");
     throw new Error("expected account_type_mismatch");
   } catch (error) {
     const code = (error as { code?: string }).code;
@@ -28,7 +35,25 @@ async function main() {
     if (code !== "account_type_mismatch") throw error;
   }
 
-  console.log("\nOK — v1 account discovery + mode locking verified");
+  // ---- a legacy PAT falls back to the socket API -------------------------
+  const legacy = await resolveDerivAccounts(LEGACY_TOKEN);
+  console.log("legacy token →", legacy.api, legacy.available.map((row) => `${row.accountId}:${row.accountType}`));
+  if (legacy.api !== "legacy") throw new Error("legacy token should resolve over the legacy API");
+  if (legacy.demo?.accountId !== "VRTC900011") throw new Error("legacy demo account wrong");
+
+  // ---- a garbage token is rejected with Deriv's reason -------------------
+  try {
+    await resolveDerivAccounts("definitely-not-a-token-123456");
+    throw new Error("expected token_rejected");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/rejected/i.test(message)) throw error;
+    if (!/Invalid token/i.test(message)) throw new Error(`lost Deriv's message: ${message}`);
+    if (!/Deriv-App-ID|InvalidToken/i.test(message)) throw new Error(`missing app-id detail: ${message}`);
+    console.log("garbage token rejected with Deriv's own message ✓");
+  }
+
+  console.log("\nOK — token routing (v1 / legacy / rejected) verified");
 }
 
 main().catch((error) => {

@@ -12,7 +12,21 @@ import {
 } from "@/lib/analysis";
 import { decryptToken, encryptToken, maskToken } from "@/lib/crypto";
 import { feedHub, type FeedHealth } from "@/lib/feed-hub";
-import { DerivError, fetchDerivBalance, fetchDerivTicks, fetchDerivTicksSince, placeDerivTrade, fetchDerivContract } from "@/lib/deriv-trading";
+import {
+  fetchDerivBalance,
+  fetchDerivTicks,
+  fetchDerivTicksSince,
+  placeDerivTrade,
+  fetchDerivContract,
+} from "@/lib/deriv-trading";
+import {
+  legacyBalance,
+  legacyContract,
+  legacyPlaceTrade,
+  legacyTicks,
+  legacyTicksSince,
+} from "@/lib/deriv-legacy";
+import { DerivError, explainDerivFailure, derivAppId } from "@/lib/deriv-auth";
 import { resolveDerivAccounts } from "@/lib/deriv-accounts";
 import type {
   AccountDTO,
@@ -286,7 +300,10 @@ async function settleDerivTrades(
     const token = decryptToken(account.token);
     if (!token) continue;
     try {
-      const contract = await fetchDerivContract(token, account.loginId, trade.contractId);
+      const contract =
+        account.api === "legacy"
+          ? await legacyContract(token, trade.contractId)
+          : await fetchDerivContract(token, account.loginId, trade.contractId);
       if (!contract.isSold) {
         if (contract.currentSpot) {
           await db.update(trades).set({ exitSpot: contract.currentSpot }).where(eq(trades.id, trade.id));
@@ -610,16 +627,29 @@ async function executeCycle(trigger: "auto" | "manual" | "poll"): Promise<CycleR
     } else if (activeAccount) {
       const token = decryptToken(activeAccount.token);
       try {
-        const result = await placeDerivTrade({
-          token,
-          accountId: activeAccount.loginId,
-          symbol: config.symbol,
-          side: analysis.actionSide,
-          stake: gate.stake,
-          duration: config.duration,
-          durationUnit: config.durationUnit,
-          currency: activeAccount.currency,
-        });
+        // Route to the API that accepted this token: legacy tokens authorise on
+        // the socket itself, v1 tokens need the per-account OTP exchange.
+        const result =
+          activeAccount.api === "legacy"
+            ? await legacyPlaceTrade({
+                token,
+                symbol: config.symbol,
+                side: analysis.actionSide,
+                stake: gate.stake,
+                duration: config.duration,
+                durationUnit: config.durationUnit,
+                currency: activeAccount.currency,
+              })
+            : await placeDerivTrade({
+                token,
+                accountId: activeAccount.loginId,
+                symbol: config.symbol,
+                side: analysis.actionSide,
+                stake: gate.stake,
+                duration: config.duration,
+                durationUnit: config.durationUnit,
+                currency: activeAccount.currency,
+              });
         const [createdTrade] = await db
           .insert(trades)
           .values({
@@ -659,7 +689,20 @@ async function executeCycle(trigger: "auto" | "manual" | "poll"): Promise<CycleR
           `${gate.mode.toUpperCase()} ${analysis.actionSide} ${config.symbol} · contract ${result.contractId} · stake ${result.buyPrice.toFixed(2)} ${activeAccount.currency}`,
         );
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Deriv rejected the trade";
+        const message = explainDerivFailure(error, {
+          transport: activeAccount.api === "legacy" ? "ws" : "rest",
+          api: activeAccount.api === "legacy" ? "legacy" : "v1",
+          appId: derivAppId(),
+        });
+        // An auth failure means every later cycle would fail the same way:
+        // mark the account so the console shows it instead of looping.
+        const authFailure = error instanceof DerivError && (error.status === 401 || error.status === 403);
+        if (authFailure) {
+          await db
+            .update(accounts)
+            .set({ status: "error", lastError: message.slice(0, 240), lastSyncAt: new Date() })
+            .where(eq(accounts.id, activeAccount.id));
+        }
         await db.insert(trades).values({
           signalId: createdSignal?.id ?? null,
           accountId: activeAccount.id,
@@ -684,7 +727,11 @@ async function executeCycle(trigger: "auto" | "manual" | "poll"): Promise<CycleR
   // 4. refresh balance occasionally
   if (activeAccount && (!activeAccount.lastSyncAt || now - new Date(activeAccount.lastSyncAt).getTime() > 45_000)) {
     try {
-      const balance = await fetchDerivBalance(decryptToken(activeAccount.token), activeAccount.loginId);
+      const accountToken = decryptToken(activeAccount.token);
+      const balance =
+        activeAccount.api === "legacy"
+          ? await legacyBalance(accountToken)
+          : await fetchDerivBalance(accountToken, activeAccount.loginId);
       if (balance !== null && Number.isFinite(balance)) {
         await db.update(accounts).set({ balance, lastSyncAt: new Date(), status: "connected", lastError: null }).where(eq(accounts.id, activeAccount.id));
       }
@@ -889,6 +936,8 @@ export async function connectAccount(rawToken: string, label?: string): Promise<
     status: "connected",
     lastError: null,
     lastSyncAt: new Date(),
+    // Remember which API accepted the token so every later call routes correctly.
+    api: set.api,
   };
   let row: Account;
   if (existing) {
@@ -902,6 +951,7 @@ export async function connectAccount(rawToken: string, label?: string): Promise<
     .set({ activeAccountId: row.id, liveArmed: isVirtual ? config.liveArmed : false, updatedAt: new Date() })
     .where(eq(botConfig.id, 1));
   await logEvent("success", `${isVirtual ? "Demo" : "Real"} account ${chosen.accountId} connected (${maskToken(token)})`, {
+    api: set.api === "v1" ? "Options API v1" : "Legacy WebSocket API",
     currency: chosen.currency,
     balance: chosen.balance,
     available: set.available.length,
@@ -1065,6 +1115,7 @@ function toAccountDTO(row: Account): AccountDTO {
     status: row.status,
     lastError: row.lastError,
     lastSyncAt: row.lastSyncAt ? row.lastSyncAt.toISOString() : null,
+    api: row.api,
   };
 }
 

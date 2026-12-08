@@ -53,7 +53,7 @@ function feedStatusLabel(feed: FeedHealthView | null): string {
   return "Deriv feed";
 }
 
-type Toast = { kind: "ok" | "err"; text: string } | null;
+type Toast = { kind: "ok" | "err"; text: string; detail?: string } | null;
 
 const currency = (value: number | null | undefined, digits = 2) =>
   `$${(value ?? 0).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
@@ -128,7 +128,15 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
         });
         const json = (await response.json()) as { ok: boolean; message?: string; error?: string; state?: BotState };
         if (json.state) setState(json.state);
-        setToast({ kind: json.ok ? "ok" : "err", text: json.ok ? json.message ?? "Done" : json.error ?? "Action failed" });
+        if (json.ok) {
+          setToast({ kind: "ok", text: json.message ?? "Done" });
+        } else {
+          // Deriv's own explanation usually spans a paragraph; keep the first
+          // line as the headline and the rest as readable detail.
+          const message = json.error ?? "Action failed";
+          const [headline, ...rest] = message.split("\n");
+          setToast({ kind: "err", text: headline, detail: rest.join("\n").trim() || undefined });
+        }
         return json.ok;
       } catch {
         setToast({ kind: "err", text: "Network error — could not reach the engine" });
@@ -244,13 +252,18 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
     <div className="mx-auto max-w-[1440px] px-4 pb-16 sm:px-6">
       {toast && (
         <div
-          className={`fixed bottom-5 left-1/2 z-[70] -translate-x-1/2 rounded-xl border px-4 py-2.5 text-[12.5px] font-medium shadow-2xl backdrop-blur-xl ${
+          className={`fixed bottom-5 left-1/2 z-[70] max-h-[70vh] w-[min(680px,92vw)] -translate-x-1/2 overflow-y-auto rounded-xl border px-4 py-3 shadow-2xl backdrop-blur-xl ${
             toast.kind === "ok"
               ? "border-rise/35 bg-[#0c1a16]/95 text-emerald-200"
               : "border-fall/35 bg-[#1a0d11]/95 text-rose-200"
           }`}
         >
-          {toast.text}
+          <p className="text-[12.5px] font-medium">{toast.text}</p>
+          {toast.detail && (
+            <p className="mt-1.5 whitespace-pre-line text-[11.5px] font-normal leading-relaxed text-rose-200/75">
+              {toast.detail}
+            </p>
+          )}
         </div>
       )}
 
@@ -766,8 +779,18 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
                     </div>
                     <span className="mono text-[11.5px] text-emerald-300">{currency(account.balance)}</span>
                   </div>
+                  {account.status === "error" && account.lastError && (
+                    <p className="mt-1.5 rounded-md border border-fall/30 bg-fall/[0.07] px-2 py-1 text-[10px] leading-relaxed text-rose-200">
+                      {account.lastError}
+                    </p>
+                  )}
                   <div className="mt-2 flex items-center justify-between">
-                    <span className="text-[10px] text-slate-500">{account.label} · {account.currency}</span>
+                    <span className="text-[10px] text-slate-500">
+                      {account.label} · {account.currency} ·{" "}
+                      <span title="Which Deriv API accepted this token">
+                        {account.api === "v1" ? "Options API v1" : "legacy WS"}
+                      </span>
+                    </span>
                     <div className="flex gap-1.5">
                       {activeAccount?.id !== account.id && (
                         <button type="button" onClick={() => void call("select_account", { accountId: account.id })} className="rounded-md border border-white/10 px-2 py-1 text-[10px] text-slate-300 hover:bg-white/5">
@@ -799,17 +822,60 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
                 className="field mono !text-[11.5px]"
                 autoComplete="off"
               />
-              <button
-                type="button"
-                onClick={async () => {
-                  const ok = await call("connect", { token });
-                  if (ok) setToken("");
-                }}
-                disabled={busy !== null || token.length < 10}
-                className="btn btn-ghost mt-2 w-full !py-1.5 text-[11.5px]"
-              >
-                {busy === "connect" ? "Verifying with Deriv…" : "Connect demo or live account"}
-              </button>
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await call("connect", { token });
+                    if (ok) setToken("");
+                  }}
+                  disabled={busy !== null || token.length < 10}
+                  className="btn btn-ghost flex-1 !py-1.5 text-[11.5px]"
+                >
+                  {busy === "connect" ? "Verifying with Deriv…" : "Connect demo or live account"}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setBusy("diagnose");
+                    try {
+                      const response = await fetch("/api/deriv/diagnose", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ token }),
+                      });
+                      const json = (await response.json()) as {
+                        ok?: boolean;
+                        error?: string;
+                        verdict?: string;
+                        token?: string;
+                        checks?: Array<{ label: string; ok: boolean; detail: string }>;
+                      };
+                      if (!json.ok) {
+                        setToast({ kind: "err", text: json.error ?? "Could not test the token" });
+                        return;
+                      }
+                      const lines = (json.checks ?? []).map(
+                        (check) => `${check.ok ? "✓" : "✗"} ${check.label}\n   ${check.detail}`,
+                      );
+                      setToast({
+                        kind: "ok",
+                        text: json.verdict ?? "Token tested",
+                        detail: [`Token ${json.token}`, ...lines].join("\n"),
+                      });
+                    } catch {
+                      setToast({ kind: "err", text: "Could not reach the diagnostics endpoint" });
+                    } finally {
+                      setBusy(null);
+                    }
+                  }}
+                  disabled={busy !== null || token.length < 10}
+                  className="btn btn-ghost !py-1.5 px-3 text-[11.5px]"
+                  title="Ask Deriv what it thinks of this token, before storing it"
+                >
+                  {busy === "diagnose" ? "Testing…" : "Test"}
+                </button>
+              </div>
               <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
                 Create a token at{" "}
                 <a href="https://app.deriv.com/account/api-token" target="_blank" rel="noreferrer" className="text-lime hover:underline">

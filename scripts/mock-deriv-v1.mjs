@@ -19,6 +19,8 @@ import { WebSocketServer } from "ws";
 const PORT = Number(process.env.MOCK_PORT ?? 4011);
 const REST_PORT = Number(process.env.MOCK_REST_PORT ?? 4012);
 const wss = new WebSocketServer({ port: PORT });
+/** The one token the mock legacy API accepts (stands in for a legacy PAT). */
+const LEGACY_TOKEN = process.env.MOCK_LEGACY_TOKEN ?? "legacy-pat-0001";
 
 const base = { R_10: 6050.1, R_25: 2100.4, R_50: 1601.2, R_75: 98000.5, R_100: 1200.6 };
 const quotes = new Map(Object.entries(base));
@@ -51,6 +53,8 @@ wss.on("connection", (socket) => {
     return { history: { prices, times }, msg_type: "history" };
   };
 
+  let authorizedLoginId = null;
+
   socket.on("message", (raw) => {
     let request;
     try {
@@ -62,6 +66,52 @@ wss.on("connection", (socket) => {
     const reply = (payload) => send({ ...payload, req_id: reqId, echo_req: request });
 
     if (request.ping) return reply({ ping: "pong", msg_type: "ping" });
+
+    // Legacy v3 auth: the token is a message, and it authorises one account.
+    if (request.authorize) {
+      if (request.authorize !== LEGACY_TOKEN) {
+        return reply({ error: { code: "InvalidToken", message: "Invalid token" } });
+      }
+      authorizedLoginId = "VRTC900011";
+      return reply({
+        authorize: { loginid: "VRTC900011", currency: "USD", balance: 10000, is_virtual: 1, country: "ZA", scopes: ["read", "trade"] },
+        msg_type: "authorize",
+      });
+    }
+
+    if (request.balance && authorizedLoginId) {
+      return reply({ balance: { balance: 10000, currency: "USD", loginid: authorizedLoginId }, msg_type: "balance" });
+    }
+
+    if (request.balance) {
+      return reply({ error: { code: "AuthorizationRequired", message: "Please log in" } });
+    }
+
+    // Legacy trading uses `symbol`, not `underlying_symbol`.
+    if (request.buy && authorizedLoginId) {
+      contractSeq += 1;
+      const id = String(contractSeq);
+      const entry = quotes.get("R_100") ?? 1200;
+      contracts.set(id, { entry_spot: entry, buy_price: 1 });
+      return reply({
+        buy: { contract_id: id, buy_price: 1, payout: 1.95, balance_after: 9999.05,
+               purchase_time: Math.floor(Date.now() / 1000), longcode: "mock legacy contract" },
+        msg_type: "buy",
+      });
+    }
+
+    if (request.proposal && authorizedLoginId) {
+      if (!request.symbol) {
+        return reply({ error: { code: "InputValidationFailed", message: "symbol is required" } });
+      }
+      const spot = drift(request.symbol);
+      const amount = Number(request.amount ?? 1);
+      return reply({
+        proposal: { id: `legacy-${Math.random().toString(36).slice(2, 10)}`, ask_price: Number(amount.toFixed(2)),
+                    payout: Number((amount * 1.95).toFixed(2)), spot, longcode: "legacy proposal" },
+        msg_type: "proposal",
+      });
+    }
 
     if (request.ticks_history) {
       const symbol = request.ticks_history;
@@ -173,6 +223,7 @@ wss.on("connection", (socket) => {
 });
 
 /* ---- REST half: account discovery, OTP, health ------------------------ */
+const MOCK_V1_TOKEN = process.env.MOCK_V1_TOKEN ?? "ory_at_mock_access_token";
 const ACCOUNTS = [
   { account_id: "VRTC900011", balance: 10000, currency: "USD", group: "row", status: "active", account_type: "demo", display_name: "Demo USD" },
   { account_id: "CR900022", balance: 42.5, currency: "USD", group: "row", status: "active", account_type: "real", display_name: "Real USD" },
@@ -191,10 +242,19 @@ createServer((req, res) => {
   }
 
   // PAT auth in v1 requires this header; a double should be just as strict.
-  const bearer = req.headers.authorization ?? "";
+  const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");
   const appId = req.headers["deriv-app-id"];
-  if (!bearer.startsWith("Bearer ") || !appId) {
-    return json(401, { error: { code: "Unauthorized", message: "Authorization and Deriv-App-ID are required" } });
+  if (!appId) {
+    // Deriv's real wording for a PAT without the header.
+    return json(401, { errors: [{ status: 401, code: "Unauthorized", message: "Deriv-App-ID header is required for PAT tokens" }] });
+  }
+  if (!bearer) {
+    return json(401, { errors: [{ status: 401, code: "Unauthorized", message: "Missing Authorization header" }] });
+  }
+  if (bearer !== MOCK_V1_TOKEN) {
+    // Legacy tokens are not valid Bearer credentials — this is the case the
+    // router has to survive.
+    return json(401, { errors: [{ status: 401, code: "InvalidToken", message: "Invalid token" }] });
   }
 
   if (url.pathname === "/trading/v1/options/accounts" && req.method === "GET") {

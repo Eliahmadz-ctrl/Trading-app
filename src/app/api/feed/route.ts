@@ -3,6 +3,7 @@ import { ensureFeed, getFeedHealth } from "@/lib/bot";
 import { feedHub } from "@/lib/feed-hub";
 import { SYMBOLS } from "@/lib/analysis";
 import { PUBLIC_WS } from "@/lib/deriv-v1";
+import { derivAppId } from "@/lib/deriv-auth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -38,7 +39,8 @@ export async function GET(request: Request) {
     transport: "wss",
     endpoint: process.env.DERIV_WS_URL ?? PUBLIC_WS,
     api: "deriv-options-v1",
-    appId: process.env.DERIV_APP_ID ?? "1089",
+    appId: derivAppId(),
+    appIdConfigured: Boolean(derivAppId()),
     feed,
     hubSymbols: Object.keys(feedHub().health() as Record<string, unknown>),
     serverTime: new Date().toISOString(),

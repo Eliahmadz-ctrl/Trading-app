@@ -30,6 +30,12 @@ export const accounts = pgTable("accounts", {
   status: text("status").notNull().default("connected"),
   lastError: text("last_error"),
   lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
+  /**
+   * Which Deriv API accepted this token: "v1" (api.derivws.com, OAuth Bearer +
+   * OTP socket) or "legacy" (ws.derivws.com v3, `{ authorize }`). Tokens from
+   * app.deriv.com only work with legacy, so every call is routed by this.
+   */
+  api: text("api").notNull().default("legacy"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

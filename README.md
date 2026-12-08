@@ -49,11 +49,26 @@ instructions, environment variables, the serverless cron setup and a post-deploy
 
 ## Connecting Deriv
 
-1. Create a **Personal Access Token** at `https://app.deriv.com/account/api-token` with **Read + Trade** scope.
-2. Paste it in **Terminal → Deriv accounts → Connect**. The server calls `GET /trading/v1/options/accounts` with
-   `Authorization: Bearer <token>` + `Deriv-App-ID`, discovers every Options account the token can reach, picks a
-   demo account when one exists, and stores the token encrypted (AES-256-GCM). Tokens never reach the browser.
-   One token can cover several accounts; the store keeps the resolved `account_id`.
+**Deriv issues two kinds of token, and they are not interchangeable.** The server probes both APIs with whatever
+you paste, records which one accepted it (`accounts.api`), and routes every later call through it:
+
+| Token | Created at | Authorises | API used |
+| --- | --- | --- | --- |
+| Legacy Personal Access Token | `app.deriv.com/account/api-token` | exactly **one** account | `wss://ws.derivws.com` (v3, `{ authorize }`, `symbol`) |
+| OAuth2 access token | `developers.deriv.com` (PKCE flow) | every account the app can see | `api.derivws.com` (v1, Bearer + OTP socket, `underlying_symbol`) |
+
+1. Create a token with **Read + Trade** scope — the legacy page is fine and simplest.
+2. Paste it in **Terminal → Deriv accounts** and press **Test** to see exactly what Deriv says about it before
+   anything is stored (see the diagnostic endpoint below).
+3. Press **Connect**. The server resolves the account, picks a demo one when available, and stores the token
+   encrypted (AES-256-GCM). Tokens never reach the browser.
+
+`DERIV_APP_ID` is required for the v1 REST path (Deriv rejects a Bearer PAT without the `Deriv-App-ID` header). If
+it is unset, the console says so instead of sending a bogus id, and legacy tokens keep working over the socket API.
+
+`POST /api/deriv/diagnose` with `{ "token": "…" }` probes both APIs and reports each verdict separately — the
+fastest way to tell a revoked token from a missing app id from missing scope. The token is used in memory only and
+is never echoed back.
 3. Pick the engine mode (`paper` / `demo` / `live`) and press start. Funded modes require a matching account
    type; live also requires typing `LIVE` into the interlock.
 
@@ -83,6 +98,7 @@ re-buying.
 | `GET /api/feed` | Live feed health per symbol, incl. which data path is live |
 | `GET /api/feed/stream?symbol=R_100` | Server-Sent Events carry of the live tick buffer |
 | `POST /api/feed/ingest` | Browser relay: forwards provided Deriv ticks into the hub |
+| `POST /api/deriv/diagnose` | `{ token }` → per-API verdict: rejected, missing scope, missing app id |
 | `POST /api/backtest` | Replay the engine over recent ticks |
 | `GET /api/bot` | Full terminal state |
 | `POST /api/bot` | `start`, `stop`, `reset`, `config`, `cycle`, `connect`, `disconnect`, `select_account`, `arm_live` |

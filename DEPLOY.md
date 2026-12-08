@@ -11,7 +11,7 @@ Two runtime variables matter:
 | --- | --- | --- |
 | `DATABASE_URL` | yes | PostgreSQL connection string |
 | `APP_SECRET` | strongly recommended | AES-256-GCM key material for stored Deriv tokens |
-| `DERIV_APP_ID` | optional but needed for PAT auth | sent as the `Deriv-App-ID` header; defaults to Deriv's public id `1089`. A Personal Access Token is rejected without it — register your own app at `developers.deriv.com` for production |
+| `DERIV_APP_ID` | required for the v1 REST API | sent as the `Deriv-App-ID` header. Deriv rejects a Bearer PAT without it (`401 "Deriv-App-ID header is required for PAT tokens"`) — register your own app at `developers.deriv.com`, or use `1089` for testing. Never hardcoded: if it is unset the app says so rather than inventing one. Legacy `app.deriv.com` tokens do not need it. |
 | `CRON_SECRET` | optional | protects `/api/cron` so only your scheduler advances the engine |
 
 > **Host egress matters.** Tick data comes from `wss://api.derivws.com/trading/v1/options/ws/public`. If the host
@@ -107,7 +107,10 @@ The image uses Next.js standalone output (`node server.js`), runs as a non-root 
 | Symptom | Cause / fix |
 | --- | --- |
 | `schema: error` / 500 on `/api/health` | Bad `DATABASE_URL`, missing `sslmode=require`, or the DB is paused. |
-| `401`/`no_options_account` when connecting a token | The PAT needs **Read + Trade** scope and the account must be an Options Trading account. PAT auth also requires `DERIV_APP_ID` (a token without it is rejected). |
+| `Deriv-App-ID header is required for PAT tokens` | `DERIV_APP_ID` is not set on the deployment. Add it and redeploy. |
+| `Deriv said: "Invalid token" (InvalidToken)` | The token is revoked, mistyped or expired — create a new one. `POST /api/deriv/diagnose` with `{ "token": "…" }` shows which API rejected it and why. |
+| Token works as legacy but v1 rejects it | Expected: tokens from `app.deriv.com/account/api-token` are legacy tokens. The app routes them to the legacy WebSocket API automatically; only OAuth2 access tokens work on `api.derivws.com`. |
+| `no_options_account` | The token is valid but the account has no Options Trading enabled — open Options Trading once in Deriv, then reconnect. |
 | Engine runs but no trades | Working as designed: the confluence gate abstains. Lower `Min confluence %` or check the Activity tab. |
 | `Funded execution blocked` + `/api/feed` shows `dataPath: "offline"` | Neither path has ticks: the host cannot reach `wss://api.derivws.com` **and** no browser is relaying. Open the site in a browser (it relays ticks to `/api/feed/ingest`), or allow outbound WSS to `api.derivws.com` from the host. |
 | `/api/feed` shows `derivSocket: false, live: true` | Normal on hosts with blocked egress: ticks are arriving through a visitor's browser relay. Same Deriv data, different pipe. |
