@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { SignalBoard } from "@/components/signal-board";
 import { ensureRuntime, listSignals } from "@/lib/bot";
+import { withDeadline } from "@/lib/deadline";
 import type { SignalDTO } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -10,7 +11,8 @@ export default async function SignalsPage() {
   ensureRuntime();
   let signals: SignalDTO[] = [];
   try {
-    signals = await listSignals(48);
+    // Bounded: a cold database must not block the public tape from painting.
+    signals = await withDeadline(listSignals(48), 2_500);
   } catch {
     signals = [];
   }
