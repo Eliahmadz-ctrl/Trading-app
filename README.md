@@ -49,15 +49,19 @@ instructions, environment variables, the serverless cron setup and a post-deploy
 
 ## Connecting Deriv
 
-1. Create a token at `https://app.deriv.com/account/api-token` with **Read + Trade** scope for the exact account
-   you want the bot to use (demo VRTC and live accounts need separate tokens).
-2. Paste it in **Terminal → Deriv accounts → Connect**. The server authorises over the Deriv WebSocket v3 API,
-   records demo vs live, and stores the token encrypted. Tokens are never returned to the browser.
+1. Create a **Personal Access Token** at `https://app.deriv.com/account/api-token` with **Read + Trade** scope.
+2. Paste it in **Terminal → Deriv accounts → Connect**. The server calls `GET /trading/v1/options/accounts` with
+   `Authorization: Bearer <token>` + `Deriv-App-ID`, discovers every Options account the token can reach, picks a
+   demo account when one exists, and stores the token encrypted (AES-256-GCM). Tokens never reach the browser.
+   One token can cover several accounts; the store keeps the resolved `account_id`.
 3. Pick the engine mode (`paper` / `demo` / `live`) and press start. Funded modes require a matching account
    type; live also requires typing `LIVE` into the interlock.
 
-Engine calls: `authorize`, `balance`, `ticks_history`, `proposal`, `buy` (by proposal id, never twice),
-`proposal_open_contract`. If a purchase response is lost the bot checks the contract rather than re-buying.
+Trading calls (all v1, on an OTP-issued socket): `ticks`, `ticks_history`, `proposal`, `buy` (by proposal id,
+never twice), `proposal_open_contract`, `balance`. The socket URL comes from
+`POST /trading/v1/options/accounts/{accountId}/otp` — no auth message is sent after connect, and the symbol field
+on trading calls is `underlying_symbol`. If a purchase response is lost the bot checks the contract rather than
+re-buying.
 
 ## Risk rails (all server-side)
 
@@ -76,6 +80,9 @@ Engine calls: `authorize`, `balance`, `ticks_history`, `proposal`, `buy` (by pro
 | `GET /api/signals/:publicId` | Single signal with indicator breakdown |
 | `POST /api/signals` | Fresh scan; 422 when the engine abstains |
 | `GET /api/market?symbol=R_100` | Ticks + full analysis payload |
+| `GET /api/feed` | Live feed health per symbol, incl. which data path is live |
+| `GET /api/feed/stream?symbol=R_100` | Server-Sent Events carry of the live tick buffer |
+| `POST /api/feed/ingest` | Browser relay: forwards provided Deriv ticks into the hub |
 | `POST /api/backtest` | Replay the engine over recent ticks |
 | `GET /api/bot` | Full terminal state |
 | `POST /api/bot` | `start`, `stop`, `reset`, `config`, `cycle`, `connect`, `disconnect`, `select_account`, `arm_live` |
@@ -88,40 +95,58 @@ your own auth/proxy before connecting a funded account you care about.
 > Deep dive: [DERIV-LIVE-FEED.md](./DERIV-LIVE-FEED.md) — endpoints, protocol, keep-alive, reconnect,
 > browser-vs-server trade-offs and the trading calls, with the sources behind each rule.
 
-## The live feed (persistent Deriv stream)
+## The live feed (Deriv Options API v1)
 
-Market data comes from one long-lived Deriv WebSocket per market, held open for the life of the process
-(`src/lib/feed-hub.ts`). It is not a request/response poll:
+Market data comes from Deriv's **Options API v1** public gateway — not the legacy v3 socket, and not a
+request/response poll:
 
-- on connect it seeds a rolling 320-tick buffer via `ticks_history`, then subscribes to `ticks` and receives
-  every tick as a push;
-- `R_100` — the engine's market — is **pinned**, so it streams continuously whether or not a browser is open;
-  other markets stream while the terminal is viewing them (reference counted, up to 6 sockets);
-- the socket is supervised: a 20 s `ping`/`pong` heartbeat, an 8 s watchdog that forces a reconnect when ticks
-  stop arriving, and exponential backoff with jitter (1 s → 30 s) on failure;
-- subscribers fire per tick, so the engine can advance a cycle the moment a fresh tick lands instead of waiting
-  out its interval;
-- the engine resumes automatically after a restart: the first page or API request re-opens the feed, restarts the
-  loop and continues from persisted state.
+```
+wss://api.derivws.com/trading/v1/options/ws/public      # market data, no auth, no OTP, no params
+POST https://api.derivws.com/trading/v1/options/accounts/{accountId}/otp   # authenticated trading socket
+    Authorization: Bearer <PAT or OAuth token>
+    Deriv-App-ID: <app id>            (required when the Bearer token is a PAT)
+```
 
-Inspect it any time with `GET /api/feed` (or `?symbol=R_50`) — status, buffered ticks, ticks received, measured
-tick cadence, reconnect count, next retry and last error. `GET /api/health` includes `R_100`'s feed block.
+Ticks are pushed. On connect the hub seeds a rolling 320-tick buffer with `ticks_history`, subscribes to `ticks`,
+and receives every new tick as a message (`{ tick: { epoch, quote, … }, subscription: { id } }`). `R_100` — the
+engine's market — is pinned, so it streams continuously; other markets stream while a view is open.
 
-**The browser is the primary live feed.** Because Deriv's public market-data feed needs no credentials and allows
-cross-origin connections, each visitor's browser holds its own genuine `wss://ws.derivws.com` socket
-(`src/lib/deriv-stream.ts`) and runs the confluence engine over those ticks locally. On a serverless host this is
-what keeps the tape, chart and verdict live — the server process simply cannot hold a socket. The browser client
-seeds with `ticks_history`, subscribes to `ticks`, pings every 20 s (Deriv closes idle sessions after 2 minutes),
-reconnects with backoff and re-subscribes automatically.
+### Two genuine paths, never a fabricated one
 
-The server-side hub (`src/lib/feed-hub.ts`) is the same protocol for long-running hosts, where it also drives
-auto-execution. **Prices are never fabricated**: with no live tape the engine skips the cycle, logs that it is
-waiting for Deriv, and funded execution stays blocked.
+A hosted site has a problem a local script does not: the *host* may not be allowed to open outbound WSS to Deriv
+(corporate egress proxies, some serverless networks), and a serverless function cannot hold a socket between
+requests at all. So the feed is designed as two real paths that feed one pipeline:
 
-**Serverless caveat.** A persistent *server* socket needs a process that stays up, so on Vercel the hub only lives
-for the duration of an invocation. The site is still fully live because the browser holds the feed; use a
-long-running host (Render, Railway, Fly, Docker, a VPS) when you want the server-side hub driving auto-execution
-continuously.
+| Path | Who reaches Deriv | How ticks reach the UI and the engine |
+| --- | --- | --- |
+| **`market`** | this server | `src/lib/feed-hub.ts` holds the socket; ticks go straight into the buffer + engine |
+| **`relayed`** | the visitor's browser | `src/lib/deriv-stream.ts` holds its own socket to the public gateway; the browser POSTs what it received to `POST /api/feed/ingest`, which injects it into the *same* hub buffer and engine callbacks |
+
+Both carry Deriv market data. Nothing is interpolated, modelled or simulated — a relayed tick is a tick Deriv sent.
+`GET /api/feed` reports which path is in use per symbol:
+
+```json
+{ "derivSocket": false, "live": true,
+  "feed": { "R_100": { "dataPath": "relayed", "ticksReceived": 412, "tickIntervalMs": 2000, … } } }
+```
+
+- `derivSocket: true` — this server itself holds a live socket to Deriv.
+- `live: true` — genuine Deriv ticks are flowing right now, by either path.
+- `dataPath: "offline"` / `error` — neither path has produced a tick. The engine then **skips the cycle** rather
+  than trading on prices that do not exist, and funded execution stays blocked.
+
+The site's own `GET /api/feed/stream?symbol=R_100` (Server-Sent Events) carries the hub buffer to the page, so the
+chart shows the same tape the engine sees — including the seed history — no matter which path is live. The browser
+client opens that stream *and* its own direct socket, merges whichever delivers first, and labels the result
+(`transport: "direct" | "relay"`) instead of pretending one is the other.
+
+Supervision on both sides: a 30 s `ping` (v1 recommendation), a staleness watchdog that forces a reconnect when
+ticks stop, exponential backoff with jitter, and automatic re-subscription. A browser that fails to reach Deriv
+directly stops hammering it after 3 attempts and runs on the relay, retrying the direct path every 5 minutes.
+
+Inspect the feed any time with `GET /api/feed` (or `?symbol=R_50`); `GET /api/health` includes the pinned market's
+block. The engine resumes automatically after a restart: the first request re-opens the feed and continues from
+persisted state.
 
 ## Database
 
@@ -138,8 +163,9 @@ the warm instance only — point `DATABASE_URL` at a real Postgres for durable m
 
 ### Testing the feed without Deriv access
 
-`scripts/mock-deriv-feed.mjs` speaks the Deriv v3 subset (`ticks_history`, `ticks` + `subscribe`, `ping`) and is
-only for local verification — it fabricates prices and cannot authorise accounts:
+`scripts/mock-deriv-feed.mjs` speaks the small subset the hub needs (`ticks_history`, `ticks` + `subscribe`,
+`ping`) and is **only** for local verification — it fabricates prices and cannot authorise accounts. The UI and
+`/api/feed` label a feed pointed at it as a mock endpoint, never as Deriv:
 
 ```bash
 node scripts/mock-deriv-feed.mjs     # ws://127.0.0.1:4001/websockets/v3
@@ -147,6 +173,21 @@ node scripts/mock-deriv-feed.mjs     # ws://127.0.0.1:4001/websockets/v3
 ```
 
 `DERIV_WS_URL` also points the app at a regional Deriv gateway if the public edge is blocked from your host.
+
+`scripts/mock-deriv-v1.mjs` is the fuller double: it also serves the REST half (accounts, OTP, `/v1/health`) so the
+**trading** path can be verified without touching a real account. Two scripts exercise the app's real functions
+against it:
+
+```bash
+node scripts/mock-deriv-v1.mjs &                     # ws://127.0.0.1:4011 + http://127.0.0.1:4012
+
+DERIV_API_BASE=http://127.0.0.1:4012 DERIV_WS_URL=ws://127.0.0.1:4011 \
+  npx tsx scripts/verify-trading-path.ts             # ticks → balance → proposal → buy → contract
+DERIV_API_BASE=http://127.0.0.1:4012 \
+  npx tsx scripts/verify-accounts.ts                 # discovery, demo/real split, mode locking
+```
+
+Both print `OK — …` on success. The double fabricates prices, so it is for verification only.
 
 ## Notes on the engine runner
 

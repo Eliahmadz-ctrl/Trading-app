@@ -7,23 +7,24 @@ import { analyzeTicks, type Analysis, type Tick } from "@/lib/analysis";
  * Live Deriv market feed in the browser.
  *
  * A hosted website cannot hold one shared server socket (Vercel functions are
- * frozen between requests), but Deriv's public market-data feed needs no
- * credentials and sends `Access-Control-Allow-Origin: *`, so every visitor's
- * browser can hold its own genuine `wss://ws.derivws.com` connection. That is
- * how the tick tape on this site is live even when the page is served from a
- * CDN.
+ * frozen between requests), but Deriv's public market-data gateway needs no
+ * credentials, OTP or query parameters, so every visitor's browser can hold its
+ * own genuine socket to it. That is how the tick tape on this site is live even
+ * when the page is served from a CDN.
  *
- * Protocol (Deriv WebSocket v3):
+ * Protocol (Deriv Options API v1, public gateway):
+ *   ← wss://api.derivws.com/trading/v1/options/ws/public
  *   → { ticks_history: symbol, style: "ticks", count: 320, end: "latest" }  seed
  *   → { ticks: symbol, subscribe: 1 }                                       stream
  *   ← { tick: { epoch, quote, ... }, subscription: { id } }                 per tick
- *   → { ping: 1 }  every 20 s   (Deriv closes idle sessions after 2 minutes)
+ *   → { ping: 1 }  every 30 s   (v1 keep-alive recommendation)
  *
  * The socket is supervised in the browser: keep-alive pings, a staleness
  * watchdog, backoff reconnects and automatic re-subscription.
  */
 
-export const DERIV_WS = process.env.NEXT_PUBLIC_DERIV_WS_URL ?? "wss://ws.derivws.com/websockets/v3?app_id=1089&l=EN";
+export const DERIV_WS =
+  process.env.NEXT_PUBLIC_DERIV_WS_URL ?? "wss://api.derivws.com/trading/v1/options/ws/public";
 
 export type StreamStatus = "idle" | "connecting" | "live" | "reconnecting" | "offline";
 
@@ -40,14 +41,30 @@ export type StreamSnapshot = {
   reconnects: number;
   connectedAt: number | null;
   error: string | null;
+  /**
+   * Where this tab's ticks arrive from. `direct` = this browser holds its own
+   * socket to Deriv's public gateway; `relay` = they arrive over the site's
+   * same-origin SSE stream (server socket, or another browser's relay). Both
+   * carry genuine Deriv market data — the label just says which path is in use.
+   */
+  transport: "direct" | "relay" | null;
 };
 
 const HISTORY_COUNT = 320;
 const MAX_BUFFER = 600;
-const PING_MS = 20_000;
+/** v1 best practice: keep-alive ping every 30 s. */
+const PING_MS = 30_000;
 const WATCHDOG_MS = 5_000;
 const STALE_MS = 30_000;
 const BACKOFF_MAX = 20_000;
+/**
+ * After this many consecutive socket failures we stop hammering Deriv directly
+ * and run on the relay instead (`transport` says which path is live). The
+ * browser still tries again after `DIRECT_RETRY_AFTER_MS`, so a transient
+ * network blip cannot permanently demote a working direct feed.
+ */
+const DIRECT_GIVE_UP_AFTER = 3;
+const DIRECT_RETRY_AFTER_MS = 5 * 60_000;
 
 type Listener = () => void;
 
@@ -63,6 +80,7 @@ function emptySnapshot(symbol: string): StreamSnapshot {
     reconnects: 0,
     connectedAt: null,
     error: null,
+    transport: null,
   };
 }
 
@@ -88,6 +106,14 @@ class SymbolStream {
   private analysisAt = 0;
   private snapshotCache: StreamSnapshot;
   private options = { minConfidence: 68, duration: 5, payoutRate: 0.95 };
+  /* --- relay plumbing: same-origin SSE in, batched POST out --- */
+  private events: EventSource | null = null;
+  private transport: "direct" | "relay" | null = null;
+  private relayQueue: Tick[] = [];
+  private relayTimer: ReturnType<typeof setTimeout> | null = null;
+  private relayInFlight = false;
+  private seedRelayed = false;
+  private serverFeedStatus: string = "unknown";
 
   constructor(symbol: string) {
     this.symbol = symbol;
@@ -148,11 +174,13 @@ class SymbolStream {
       reconnects: this.reconnects,
       connectedAt: this.connectedAt,
       error: this.error,
+      transport: this.transport,
     };
     for (const listener of this.listeners) listener();
   }
 
   private start() {
+    this.startRelay();
     if (!this.socket && !this.retryTimer) this.connect();
   }
 
@@ -174,6 +202,7 @@ class SymbolStream {
     socket.onopen = () => {
       this.connectedAt = Date.now();
       this.lastMessageAt = Date.now();
+      this.transport = this.transport ?? "direct";
       this.send({
         ticks_history: this.symbol,
         style: "ticks",
@@ -214,6 +243,12 @@ class SymbolStream {
         this.merge(seeded);
         this.failures = 0;
         this.status = "live";
+        // Genuine Deriv history: forward it once so the server-side engine has a
+        // usable buffer immediately instead of waiting ~2 min for live ticks.
+        if (!this.seedRelayed && seeded.length > 0) {
+          this.seedRelayed = true;
+          void this.pushTicks(seeded.slice(-160));
+        }
         this.publish();
         return;
       }
@@ -251,7 +286,8 @@ class SymbolStream {
     if (newest) this.lastTickEpoch = Math.max(this.lastTickEpoch, newest.epoch);
   }
 
-  private apply(tick: Tick) {
+  /** `origin` decides whether the tick is worth forwarding back to the server. */
+  private apply(tick: Tick, origin: "direct" | "relay" = "direct") {
     if (tick.epoch <= this.lastTickEpoch) return;
     if (this.lastTickEpoch > 0) {
       const delta = (tick.epoch - this.lastTickEpoch) * 1000;
@@ -263,6 +299,8 @@ class SymbolStream {
     this.status = "live";
     this.error = null;
     this.failures = 0;
+    // Never echo relayed ticks back — that would loop through the server.
+    if (origin === "direct") this.relayBack(tick);
     this.publish();
   }
 
@@ -278,12 +316,122 @@ class SymbolStream {
     this.reconnects += 1;
     this.status = this.failures > 2 || !navigator.onLine ? "offline" : "reconnecting";
     this.publish();
+
+    // This network is not reaching Deriv directly. Keep the relay — which is
+    // still live market data — and retry the direct socket only occasionally
+    // instead of hammering a blocked endpoint.
+    if (this.failures >= DIRECT_GIVE_UP_AFTER) {
+      this.transport = this.transport ?? "relay";
+      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null;
+        if (this.listeners.size > 0) this.connect();
+      }, DIRECT_RETRY_AFTER_MS);
+      return;
+    }
+
     const delay = Math.min(BACKOFF_MAX, 800 * 2 ** Math.min(this.failures, 5)) * (0.7 + Math.random() * 0.6);
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       if (this.listeners.size > 0) this.connect();
     }, delay);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Server relay + relay-back                                         */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Subscribe to the site's own SSE feed. This is the path that works even when
+   * the deployment host cannot reach Deriv: the server still reads whatever is
+   * in its hub, and other browsers can push genuine Deriv ticks into it.
+   */
+  private startRelay() {
+    if (typeof window === "undefined" || this.events) return;
+    try {
+      const source = new EventSource(`/api/feed/stream?symbol=${encodeURIComponent(this.symbol)}&connect=0`);
+      this.events = source;
+
+      source.addEventListener("snapshot", (event) => {
+        const data = JSON.parse((event as MessageEvent).data) as {
+          ticks?: Tick[];
+          health?: { status?: string };
+        };
+        this.serverFeedStatus = data.health?.status ?? "unknown";
+        if (Array.isArray(data.ticks) && data.ticks.length > 0) {
+          this.merge(data.ticks);
+          this.transport = this.transport ?? "relay";
+          if (this.status !== "live") this.status = "live";
+          this.publish();
+        }
+      });
+
+      source.addEventListener("tick", (event) => {
+        const tick = JSON.parse((event as MessageEvent).data) as Tick;
+        if (Number.isFinite(tick.epoch) && Number.isFinite(tick.quote)) {
+          this.transport = this.transport ?? "relay";
+          this.apply(tick, "relay");
+        }
+      });
+
+      source.addEventListener("ping", (event) => {
+        const data = JSON.parse((event as MessageEvent).data) as { health?: { status?: string } };
+        this.serverFeedStatus = data.health?.status ?? "unknown";
+      });
+
+      source.onerror = () => {
+        // EventSource reconnects on its own; the direct socket covers the gap.
+        this.serverFeedStatus = "disconnected";
+      };
+    } catch {
+      /* SSE unsupported — the direct socket remains */
+    }
+  }
+
+  /**
+   * Forward ticks this tab received straight from Deriv to the server, so a
+   * host with blocked egress still runs on live data (batch every 1.5 s).
+   */
+  private relayBack(tick: Tick) {
+    if (typeof window === "undefined") return;
+    this.relayQueue.push(tick);
+    if (this.relayTimer) return;
+    this.relayTimer = setTimeout(() => {
+      this.relayTimer = null;
+      void this.flushRelay();
+    }, 1_500);
+  }
+
+  private async pushTicks(batch: Tick[]) {
+    if (batch.length === 0) return;
+    try {
+      await fetch("/api/feed/ingest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol: this.symbol, ticks: batch.slice(0, 200) }),
+        keepalive: true,
+      });
+    } catch {
+      /* the next batch retries; queued ticks are not lost */
+    }
+  }
+
+  private async flushRelay() {
+    if (this.relayInFlight || this.relayQueue.length === 0) return;
+    const batch = this.relayQueue.splice(0, 200);
+    this.relayInFlight = true;
+    try {
+      await this.pushTicks(batch);
+    } finally {
+      this.relayInFlight = false;
+      if (this.relayQueue.length > 0) {
+        this.relayTimer = setTimeout(() => {
+          this.relayTimer = null;
+          void this.flushRelay();
+        }, 1_500);
+      }
+    }
   }
 
   private cleanupSocket() {
@@ -310,6 +458,16 @@ class SymbolStream {
   private stop() {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
+    if (this.relayTimer) clearTimeout(this.relayTimer);
+    this.relayTimer = null;
+    if (this.events) {
+      try {
+        this.events.close();
+      } catch {
+        /* already closed */
+      }
+      this.events = null;
+    }
     this.cleanupSocket();
     this.status = "idle";
     this.publish();

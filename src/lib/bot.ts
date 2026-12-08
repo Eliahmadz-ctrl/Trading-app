@@ -12,15 +12,8 @@ import {
 } from "@/lib/analysis";
 import { decryptToken, encryptToken, maskToken } from "@/lib/crypto";
 import { feedHub, type FeedHealth } from "@/lib/feed-hub";
-import {
-  authorizeDerivToken,
-  DerivError,
-  fetchDerivBalance,
-  fetchDerivTicks,
-  fetchDerivTicksSince,
-  placeDerivTrade,
-  fetchDerivContract,
-} from "@/lib/deriv";
+import { DerivError, fetchDerivBalance, fetchDerivTicks, fetchDerivTicksSince, placeDerivTrade, fetchDerivContract } from "@/lib/deriv-trading";
+import { resolveDerivAccounts } from "@/lib/deriv-accounts";
 import type {
   AccountDTO,
   BacktestResult,
@@ -91,6 +84,8 @@ function utcDayKey(date = new Date()): string {
 
 /** How long a request waits for the live tape before reporting no data. */
 const FEED_GRACE_MS = 4_000;
+/** Synthetics tick every 1–2 s; a buffer older than this is not a live tape. */
+const STALE_TICK_SECONDS = 45;
 
 export async function getMarket(symbol: string, force = false): Promise<MarketSnapshot> {
   const cache = marketCache();
@@ -101,7 +96,14 @@ export async function getMarket(symbol: string, force = false): Promise<MarketSn
   // open, so this is a buffer read — not a request that can stall a cycle.
   const hub = feedHub();
   const health = hub.health(symbol) as FeedHealth;
-  if (health.status === "live" && health.buffered >= 60) {
+  // "Live" = genuine Deriv ticks are in the buffer and still arriving. That is
+  // true whether our own socket reached Deriv (`market`) or a visitor's browser
+  // relayed them here (`relayed`) — both are real market data, neither is
+  // synthesised. A stale buffer past the staleness window is not live.
+  const fresh =
+    health.lastTickAt !== null && Date.now() / 1000 - health.lastTickAt <= STALE_TICK_SECONDS;
+  const live = (health.dataPath === "market" || health.dataPath === "relayed") && fresh;
+  if (live && health.buffered >= 60) {
     const snapshot: MarketSnapshot = {
       ticks: hub.peek(symbol).slice(-260),
       source: "deriv",
@@ -121,7 +123,9 @@ export async function getMarket(symbol: string, force = false): Promise<MarketSn
   }
 
   const latest = hub.health(symbol) as FeedHealth;
-  if (latest.status === "live" && latest.buffered >= 60) {
+  const latestFresh =
+    latest.lastTickAt !== null && Date.now() / 1000 - latest.lastTickAt <= STALE_TICK_SECONDS;
+  if ((latest.dataPath === "market" || latest.dataPath === "relayed") && latestFresh && latest.buffered >= 60) {
     const snapshot: MarketSnapshot = {
       ticks: hub.peek(symbol).slice(-260),
       source: "deriv",
@@ -282,7 +286,7 @@ async function settleDerivTrades(
     const token = decryptToken(account.token);
     if (!token) continue;
     try {
-      const contract = await fetchDerivContract(token, trade.contractId);
+      const contract = await fetchDerivContract(token, account.loginId, trade.contractId);
       if (!contract.isSold) {
         if (contract.currentSpot) {
           await db.update(trades).set({ exitSpot: contract.currentSpot }).where(eq(trades.id, trade.id));
@@ -608,6 +612,7 @@ async function executeCycle(trigger: "auto" | "manual" | "poll"): Promise<CycleR
       try {
         const result = await placeDerivTrade({
           token,
+          accountId: activeAccount.loginId,
           symbol: config.symbol,
           side: analysis.actionSide,
           stake: gate.stake,
@@ -679,7 +684,7 @@ async function executeCycle(trigger: "auto" | "manual" | "poll"): Promise<CycleR
   // 4. refresh balance occasionally
   if (activeAccount && (!activeAccount.lastSyncAt || now - new Date(activeAccount.lastSyncAt).getTime() > 45_000)) {
     try {
-      const balance = await fetchDerivBalance(decryptToken(activeAccount.token));
+      const balance = await fetchDerivBalance(decryptToken(activeAccount.token), activeAccount.loginId);
       if (balance !== null && Number.isFinite(balance)) {
         await db.update(accounts).set({ balance, lastSyncAt: new Date(), status: "connected", lastError: null }).where(eq(accounts.id, activeAccount.id));
       }
@@ -860,18 +865,27 @@ export function ensureRuntime() {
 export async function connectAccount(rawToken: string, label?: string): Promise<Account> {
   const token = rawToken.trim();
   if (token.length < 10) throw new Error("That does not look like a Deriv API token.");
-  const info = await authorizeDerivToken(token);
-  if (!info.loginId) throw new Error("Deriv did not return an account for this token.");
-  const accountType = info.isVirtual ? "demo" : "live";
-  const existing = (await db.select().from(accounts).where(eq(accounts.loginId, info.loginId)).limit(1))[0];
+
+  // v1: one token can reach several options accounts (demo *and* real). The
+  // engine trades one at a time, so resolve and prefer a demo account; a
+  // real account is only stored when no demo exists, and live trading stays
+  // disarmed until the operator explicitly arms it.
+  const set = await resolveDerivAccounts(token);
+  if (!set.demo && !set.real) throw new Error("Deriv returned no Options Trading account for this token.");
+  const chosen = set.demo ?? set.real!;
+  const isVirtual = chosen.accountType === "demo";
+  const accountType = isVirtual ? "demo" : "live";
+
+  const existing = (await db.select().from(accounts).where(eq(accounts.loginId, chosen.accountId)).limit(1))[0];
   const values = {
-    label: label?.trim() || `${accountType === "demo" ? "Demo" : "Real"} · ${info.loginId}`,
-    loginId: info.loginId,
+    label: label?.trim() || `${isVirtual ? "Demo" : "Real"} · ${chosen.accountId}`,
+    loginId: chosen.accountId,
+    loginIdAlias: chosen.alias ?? null,
     token: encryptToken(token),
     accountType,
-    currency: info.currency,
-    balance: info.balance,
-    isVirtual: info.isVirtual,
+    currency: chosen.currency,
+    balance: chosen.balance,
+    isVirtual,
     status: "connected",
     lastError: null,
     lastSyncAt: new Date(),
@@ -885,11 +899,12 @@ export async function connectAccount(rawToken: string, label?: string): Promise<
   const { config } = await ensureRows();
   await db
     .update(botConfig)
-    .set({ activeAccountId: row.id, liveArmed: info.isVirtual ? config.liveArmed : false, updatedAt: new Date() })
+    .set({ activeAccountId: row.id, liveArmed: isVirtual ? config.liveArmed : false, updatedAt: new Date() })
     .where(eq(botConfig.id, 1));
-  await logEvent("success", `${accountType === "demo" ? "Demo" : "Real"} account ${info.loginId} connected (${maskToken(token)})`, {
-    currency: info.currency,
-    balance: info.balance,
+  await logEvent("success", `${isVirtual ? "Demo" : "Real"} account ${chosen.accountId} connected (${maskToken(token)})`, {
+    currency: chosen.currency,
+    balance: chosen.balance,
+    available: set.available.length,
   });
   return row;
 }

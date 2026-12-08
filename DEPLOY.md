@@ -11,11 +11,13 @@ Two runtime variables matter:
 | --- | --- | --- |
 | `DATABASE_URL` | yes | PostgreSQL connection string |
 | `APP_SECRET` | strongly recommended | AES-256-GCM key material for stored Deriv tokens |
-| `DERIV_APP_ID` | optional | defaults to Deriv's public id `1089`; register your own for production |
+| `DERIV_APP_ID` | optional but needed for PAT auth | sent as the `Deriv-App-ID` header; defaults to Deriv's public id `1089`. A Personal Access Token is rejected without it — register your own app at `developers.deriv.com` for production |
 | `CRON_SECRET` | optional | protects `/api/cron` so only your scheduler advances the engine |
 
-> The sandbox this was built in blocks outbound calls to hosting APIs and holds no deployment tokens, so the
-> actual click-to-deploy has to be done from your account. Everything below is copy-paste.
+> **Host egress matters.** Tick data comes from `wss://api.derivws.com/trading/v1/options/ws/public`. If the host
+> cannot open outbound WSS there, the site is still live: each visitor's browser opens its own socket and relays
+> genuine ticks back through `POST /api/feed/ingest`. `GET /api/feed` tells you which path is in use
+> (`derivSocket` vs `live`).
 
 ---
 
@@ -105,8 +107,11 @@ The image uses Next.js standalone output (`node server.js`), runs as a non-root 
 | Symptom | Cause / fix |
 | --- | --- |
 | `schema: error` / 500 on `/api/health` | Bad `DATABASE_URL`, missing `sslmode=require`, or the DB is paused. |
+| `401`/`no_options_account` when connecting a token | The PAT needs **Read + Trade** scope and the account must be an Options Trading account. PAT auth also requires `DERIV_APP_ID` (a token without it is rejected). |
 | Engine runs but no trades | Working as designed: the confluence gate abstains. Lower `Min confluence %` or check the Activity tab. |
-| `Funded execution blocked: market feed is simulated` | The host cannot reach `wss://ws.derivws.com`. Allow outbound WSS, then restart. |
-| Signals settle but P&L stays flat | Paper settlements need fresh ticks; confirm `feedSource` is `deriv` in `/api/bot`. |
+| `Funded execution blocked` + `/api/feed` shows `dataPath: "offline"` | Neither path has ticks: the host cannot reach `wss://api.derivws.com` **and** no browser is relaying. Open the site in a browser (it relays ticks to `/api/feed/ingest`), or allow outbound WSS to `api.derivws.com` from the host. |
+| `/api/feed` shows `derivSocket: false, live: true` | Normal on hosts with blocked egress: ticks are arriving through a visitor's browser relay. Same Deriv data, different pipe. |
+| `/api/feed` shows `derivSocket: true` | This server holds its own socket to Deriv's public gateway — no browser required. |
+| Signals settle but P&L stays flat | Paper settlements need fresh ticks; check `lastTickAt` in `/api/feed` is within the last minute. |
 | 401 from `/api/cron` | Scheduler is not sending `Authorization: Bearer $CRON_SECRET`. |
 | Preview URL 403 "missing traffic access token" | That is the sandbox proxy, not the app — use the platform preview link or a real deployment. |

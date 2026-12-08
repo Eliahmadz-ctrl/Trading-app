@@ -1,6 +1,6 @@
 import WebSocket from "ws";
 import type { Tick } from "@/lib/analysis";
-import { DerivError, derivEndpoints } from "@/lib/deriv";
+import { DerivError, derivEndpoints } from "@/lib/deriv-trading";
 
 /**
  * Persistent Deriv tick feed.
@@ -38,6 +38,16 @@ export type FeedHealth = {
   consecutiveFailures: number;
   nextRetryInMs: number | null;
   error: string | null;
+  /** Where the last applied tick came from. Both are real Deriv market data. */
+  source: "server" | "browser-relay";
+  /**
+   * market   — our own socket to Deriv's public gateway is up and ticking
+   * relayed  — ticks arrive through a browser relay (real Deriv data, but this
+   *            host cannot reach Deriv itself)
+   * starting — nothing applied yet, first connection attempt in flight
+   * offline  — nothing applied and attempts are failing
+   */
+  dataPath: "market" | "relayed" | "starting" | "offline";
 };
 
 const HISTORY_COUNT = 320;
@@ -48,6 +58,8 @@ const WATCHDOG_MS = 8_000;
 const STALE_AFTER_MS = 20_000;
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
+/** While a browser relay supplies live ticks, probe the direct socket this often. */
+const RELAY_RETRY_MS = 60_000;
 /** Keep at most this many idle symbols streaming besides pinned ones. */
 const MAX_ACTIVE_SYMBOLS = 6;
 
@@ -78,6 +90,8 @@ type Channel = {
   consecutiveFailures: number;
   nextRetryAt: number | null;
   error: string | null;
+  /** Who produced the ticks last: our own server socket, or a browser relay. */
+  source: "server" | "browser-relay";
   retryTimer: ReturnType<typeof setTimeout> | null;
   watchdog: ReturnType<typeof setInterval> | null;
   heartbeat: ReturnType<typeof setInterval> | null;
@@ -106,14 +120,16 @@ export class FeedHub {
   /* ---------------------------------------------------------------- */
 
   /** Start (or keep) streaming a symbol. Returns the channel buffer. */
-  ensure(symbol: string, options: { pinned?: boolean; awaitFirst?: boolean } = {}): Tick[] {
+  ensure(
+    symbol: string,
+    options: { pinned?: boolean; awaitFirst?: boolean; connect?: boolean } = {},
+  ): Tick[] {
     const channel = this.channel(symbol);
     if (options.pinned) channel.pinned = true;
-    if (options.awaitFirst && channel.buffer.length === 0) {
-      // Connection is kicked off lazily by callers that can await; here we only
-      // guarantee the socket exists.
-    }
-    if (!channel.socket) this.connect(channel);
+    // `connect: false` is for paths that will supply ticks themselves — a
+    // browser that can reach Deriv when this host's egress is blocked. Without
+    // it, every request would start a doomed socket and endless backoff.
+    if (options.connect !== false && !channel.socket) this.connect(channel);
     this.evictIdle();
     return channel.buffer;
   }
@@ -210,6 +226,7 @@ export class FeedHub {
       consecutiveFailures: 0,
       nextRetryAt: null,
       error: null,
+      source: "server",
       retryTimer: null,
       watchdog: null,
       heartbeat: null,
@@ -479,6 +496,51 @@ export class FeedHub {
   }
 
   /* ---------------------------------------------------------------- */
+  /* External ingest                                                   */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Accept a tick observed by a *browser* (Deriv's public gateway, reached from
+   * a visitor's own network) instead of by this server.
+   *
+   * Why this exists: a deployment host may not be able to open outbound WSS to
+   * Deriv (corporate egress proxies, some serverless networks). The visitor's
+   * browser almost always can. A browser client therefore POSTs the ticks it
+   * receives to `POST /api/feed/ingest`, which lands here and feeds the exact
+   * same buffer, waiters and engine callbacks as a server-side socket. The data
+   * is still genuine Deriv market data — it is relayed, not generated.
+   */
+  ingest(symbol: string, ticks: Tick[]): number {
+    const channel = this.channel(symbol);
+    let applied = 0;
+    const ordered = [...ticks].sort((a, b) => a.epoch - b.epoch);
+    for (const tick of ordered) {
+      if (!Number.isFinite(tick.epoch) || !Number.isFinite(tick.quote)) continue;
+      if (tick.epoch <= channel.lastTickEpoch) {
+        // keep history straight without double-counting
+        if (!channel.buffer.some((candidate) => candidate.epoch === tick.epoch)) {
+          channel.buffer = [...channel.buffer, tick].sort((a, b) => a.epoch - b.epoch).slice(-MAX_BUFFER);
+        }
+        continue;
+      }
+      this.applyTick(channel, tick);
+      applied += 1;
+    }
+    if (applied > 0) {
+      channel.source = "browser-relay";
+      channel.lastMessageAt = Date.now();
+      // A relayed tick proves this host cannot be blamed for a dead feed: clear
+      // the failure state and stop the doomed reconnect loop.
+      channel.consecutiveFailures = 0;
+      channel.error = null;
+      if (channel.retryTimer) clearTimeout(channel.retryTimer);
+      channel.retryTimer = null;
+      channel.nextRetryAt = null;
+    }
+    return applied;
+  }
+
+  /* ---------------------------------------------------------------- */
   /* Failure handling                                                  */
   /* ---------------------------------------------------------------- */
 
@@ -516,13 +578,36 @@ export class FeedHub {
 
     channel.consecutiveFailures += 1;
     channel.reconnects += 1;
-    channel.status = "reconnecting";
-    const delay = backoffMs(channel.consecutiveFailures);
+
+    // If genuine ticks are arriving by relay, the market is live even though
+    // this host cannot open its own socket. Do not flap to "reconnecting" or
+    // retry aggressively — just probe the direct path again occasionally.
+    const relayedFresh =
+      channel.source === "browser-relay" &&
+      channel.lastMessageAt !== null &&
+      Date.now() - channel.lastMessageAt < STALE_AFTER_MS;
+
+    channel.status = relayedFresh ? "live" : "reconnecting";
+    const delay = relayedFresh ? RELAY_RETRY_MS : backoffMs(channel.consecutiveFailures);
     channel.nextRetryAt = Date.now() + delay;
     if (channel.retryTimer) clearTimeout(channel.retryTimer);
     channel.retryTimer = setTimeout(() => {
       channel.retryTimer = null;
-      if (!channel.socket && (channel.refs > 0 || channel.pinned)) void this.connect(channel);
+      // With a relay supplying live ticks there is no socket to replace, so the
+      // probe is silence-aware: retrying blindly just burns this host's egress.
+      if (channel.socket) return;
+      const stillRelayed =
+        channel.source === "browser-relay" &&
+        channel.lastMessageAt !== null &&
+        Date.now() - channel.lastMessageAt < STALE_AFTER_MS;
+      if (stillRelayed) {
+        channel.nextRetryAt = Date.now() + RELAY_RETRY_MS;
+        if (channel.retryTimer) clearTimeout(channel.retryTimer);
+        channel.retryTimer = setTimeout(() => void this.connect(channel), RELAY_RETRY_MS);
+        channel.retryTimer.unref?.();
+        return;
+      }
+      if (channel.refs > 0 || channel.pinned) void this.connect(channel);
     }, delay);
     channel.retryTimer.unref?.();
   }
@@ -558,6 +643,17 @@ export class FeedHub {
       consecutiveFailures: channel.consecutiveFailures,
       nextRetryInMs: channel.nextRetryAt ? Math.max(0, channel.nextRetryAt - Date.now()) : null,
       error: channel.error,
+      source: channel.source,
+      dataPath:
+        channel.source === "browser-relay"
+          ? "relayed"
+          : channel.status === "live"
+            ? "market"
+            : channel.status === "idle" && channel.ticksReceived === 0
+              ? "starting"
+              : channel.consecutiveFailures > 0
+                ? "offline"
+                : "starting",
     };
   }
 }

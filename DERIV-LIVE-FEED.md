@@ -1,135 +1,151 @@
 # Connecting a website to Deriv's live options market feed
 
-Everything learned while wiring Pulsebot to Deriv, and how this codebase applies it. Deriv has **no REST endpoint
-for market data** — ticks and candles are WebSocket-only. That single fact drives the whole architecture.
+Everything learned while wiring Pulsebot to Deriv, and how this codebase applies it. Verified against
+Deriv's current documentation (`developers.deriv.com/llms.txt` and the per-endpoint pages linked from it) on
+2026-12-08.
 
-## 1. Endpoints
+**Short version:** market data is WebSocket-only, on a public gateway that needs no credentials, no OTP and no
+query parameters. Trading uses a *separate* socket whose URL is minted per account by a REST call with a Bearer
+token. Authenticate after connect? No — in v1 the authentication is the URL itself.
 
-```
-wss://ws.derivws.com/websockets/v3?app_id=<APP_ID>&l=EN     # primary
-wss://ws.binaryws.com/websockets/v3?app_id=<APP_ID>&l=EN    # legacy alias, same protocol
-```
+## 1. The current API is v1, not v3
 
-- `app_id=1089` is Deriv's public test id and works out of the box. For production traffic register your own at
-  `developers.deriv.com` so your traffic is attributable and rate limits are yours.
-- Newer docs describe three endpoints (public / demo / real) resolved through an OTP flow for authenticated
-  sessions. For public market data the endpoint above is all you need; trading still authorises with a token on the
-  same socket.
-- Override with `DERIV_WS_URL` when a regional gateway is needed. `src/lib/deriv.ts` resolves this.
-
-## 2. Market data protocol (no auth)
-
-Seed history, then subscribe. Two calls, one socket:
-
-```js
-// 1. seed a buffer (returns prices + times arrays)
-ws.send(JSON.stringify({ ticks_history: "R_100", style: "ticks", count: 320, end: "latest", subscribe: 1, req_id: 1 }));
-
-// 2. stream every new tick
-ws.send(JSON.stringify({ ticks: "R_100", subscribe: 1, req_id: 2 }));
-
-// 3. stop one stream (keep the socket)
-ws.send(JSON.stringify({ forget: "<subscription.id>", req_id: 3 }));
-```
-
-Responses:
-
-```json
-{ "msg_type": "history", "history": { "prices": [ … ], "times": [ … ] }, "subscription": { "id": "…" } }
-{ "msg_type": "tick", "tick": { "epoch": 1796765689, "quote": 1601.78, "symbol": "R_100", "pip_size": 2 }, "subscription": { "id": "…" } }
-```
-
-Only `pip_size` is schema-guaranteed on a tick; `quote`, `epoch` and `symbol` normally arrive too but should be
-validated (`Number.isFinite`) before use — this codebase drops malformed ticks.
-
-Subscribing via `ticks_history(..., subscribe: 1)` gives history **and** the stream in one round trip, which is why
-`src/lib/deriv-stream.ts` and `src/lib/feed-hub.ts` both start that way.
-
-## 3. Keep-alive: the 2-minute rule
-
-**Deriv closes a WebSocket session after 2 minutes of inactivity.** A quiet socket is a dead socket:
-
-```js
-setInterval(() => ws.send(JSON.stringify({ ping: 1 })), 20_000);
-```
-
-Pulsebot pings every 20 s and replies `{pong: 1}` to server pings. It also runs a watchdog: synthetic indices tick
-every 1–2 s, so 20–30 s of silence means the peer is gone even if the socket still looks open.
-
-## 4. Reconnection is your job
-
-The socket will drop (laptop sleep, wifi handoff, server recycle). A correct client:
-
-1. detects close/error/`error` messages and stalls (watchdog);
-2. reconnects with exponential backoff plus jitter (Pulsebot: 0.8 s → 20 s browser, 1 s → 30 s server);
-3. **re-sends** `ticks_history` + `ticks` after reconnecting — subscriptions are per-connection and do not survive;
-4. de-duplicates by epoch, because a reseed can overlap ticks already buffered;
-5. drops requests whose socket was replaced (a `generation` counter guards against stale callbacks).
-
-## 5. Browser vs server: where to hold the socket
-
-This is the key architectural decision for a *website*.
-
-| | Browser-held socket | Server-held socket |
+| | Legacy v3 (what older tutorials show) | **Options API v1 (what works now)** |
 | --- | --- | --- |
-| Works on serverless (Vercel/Netlify) | **yes** | no — functions freeze between requests |
-| Works behind restrictive client networks | usually (WSS/443) | always |
-| Shared state across visitors | no (per tab) | yes |
-| Can place orders with a stored token | no (never expose tokens) | **yes** |
+| Market data | `wss://ws.derivws.com/websockets/v3?app_id=…` | `wss://api.derivws.com/trading/v1/options/ws/public` |
+| Auth | `{ authorize: "<token>" }` message after connect | `Authorization: Bearer <token>` over REST; the socket URL carries a one-time password |
+| Trading socket | same socket as market data | `POST /trading/v1/options/accounts/{accountId}/otp` → `{ data: { url } }` |
+| Symbol field | `symbol` | `underlying_symbol` on trading calls (`ticks`/`ticks_history` still take the short symbol) |
+| App identity | `app_id` query parameter | `Deriv-App-ID` header — **required** for Personal Access Tokens |
 
-Deriv's public feed sends `Access-Control-Allow-Origin: *` and needs no credentials, so a browser can subscribe
-directly. Pulsebot therefore does **both**:
+`src/lib/deriv.ts` (v3) was deleted during this migration; `src/lib/deriv-v1.ts` (REST) and
+`src/lib/deriv-trading.ts` (WebSocket) replace it.
 
-- **browser** (`src/lib/deriv-stream.ts`) — the live tape, chart and confluence verdict for whatever the visitor is
-  looking at. Runs `analyzeTicks` locally on the live ticks. Survives serverless deployment.
-- **server** (`src/lib/feed-hub.ts`) — one pinned socket for the engine's market on long-running hosts, where it also
-  drives paper/demo/live execution and settlement. Never exposed to the browser; tokens stay server-side.
-
-Tokens, proposals and buys must always go through the server: a token in browser memory is a token an attacker can
-read.
-
-## 6. Trading (authenticated, server only)
+## 2. Public market data: two calls, one socket, zero auth
 
 ```js
-{ authorize: "<token>" }                                   // then use the same socket
-{ proposal: 1, amount: 1, basis: "stake", contract_type: "CALL", currency: "USD",
-  duration: 5, duration_unit: "t", symbol: "R_100" }        // CALL = Rise, PUT = Fall
-{ buy: "<proposal.id>", price: "<proposal.ask_price>" }     // never retry blindly
-{ proposal_open_contract: 1, contract_id: <id>, subscribe: 1 }  // settlement
+const ws = new WebSocket("wss://api.derivws.com/trading/v1/options/ws/public");
+
+ws.onopen = () => {
+  // 1. seed a buffer — returns { history: { prices: [...], times: [...] } }
+  ws.send(JSON.stringify({ ticks_history: "R_100", style: "ticks", count: 320, end: "latest", req_id: 1 }));
+  // 2. stream every new tick — returns { tick: { epoch, quote, … }, subscription: { id } }
+  ws.send(JSON.stringify({ ticks: "R_100", subscribe: 1, req_id: 2 }));
+};
 ```
 
-- Tokens are per-account: a VRTC (demo) token cannot trade a real account and vice versa.
-- Buy by `proposal.id` exactly once. If the response is lost, query `proposal_open_contract` — do not re-buy.
-- Rise/Fall pays ~1.95× (95% profit) → break-even accuracy ≈ 51.3%.
+- **Always send `req_id`** — it is how a response (or an error) is matched to its request.
+- **Check `error` before anything else.** A bad symbol returns `{ error: { code: "BadSymbol", … } }`; retrying
+  forever on a typo just burns rate limit.
+- Setting `subscribe: 1` *on the `ticks_history` call* also starts the stream, so one message can do both.
+- Unsubscribe with `{ forget: "<subscription.id>" }` or `{ forget_all: "ticks" }`.
+- **Ping every 30 s** (`{ ping: 1 }`). An idle socket is dropped and shows up as a mysterious disconnect.
+- Synthetics (`R_10`, `R_25`, `R_50`, `R_75`, `R_100`) tick about once every 1–2 s; measured cadence is surfaced
+  in `GET /api/feed` as `tickIntervalMs`. Use it as your staleness threshold, not a guessed constant.
 
-## 7. Symbols used here
-
-`R_10 R_25 R_50 R_75 R_100` (1 tick ≈ 2 s) and the 1-second variants `1HZ10V 1HZ25V 1HZ50V 1HZ75V 1HZ100V`.
-Synthetic indices run 24/7 and are generated by a cryptographically secure RNG — outcomes are random by design,
-which is exactly why the engine's job is to *abstain* rather than predict.
-
-## 8. Operational rules
-
-- **Rate limits** — query `{ status: 1 }` and read `api_call_limits`; expect 429-style errors with an `error.code`
-  if you exceed it. Pulsebot issues 2 calls per symbol connection plus one ping / 20 s.
-- **Verify TLS** — WSS only. Never proxy Deriv traffic through an untrusted relay: tokens travel over this socket.
-- **Serverless cron** — Vercel Hobby only allows daily crons; a `* * * * *` entry fails the entire build.
-- **Compliance** — Deriv availability varies by jurisdiction, and running a third-party trading front-end for others
-  usually needs Deriv's written permission plus your own auth. Pulsebot's `/api/bot` has no user login by design;
-  put it behind auth before connecting a funded account.
-
-## 9. How to verify a live connection
+## 3. Authenticated trading: REST mints the socket
 
 ```bash
-# the server's view (long-running hosts)
-curl https://<your-app>/api/feed?symbol=R_100
+# 1. what can this token reach? (one token may expose demo AND real accounts)
+curl https://api.derivws.com/trading/v1/options/accounts \
+  -H "Authorization: Bearer $DERIV_TOKEN" \
+  -H "Deriv-App-ID: $DERIV_APP_ID"
+# → { "data": [ { "account_id": "VRTC…", "balance": 10000, "currency": "USD",
+#                 "account_type": "demo", "status": "active", "group": "…" } ] }
 
-# any machine that can reach Deriv
-node -e 'const WebSocket=require("ws");const ws=new WebSocket("wss://ws.derivws.com/websockets/v3?app_id=1089");
-ws.on("open",()=>{ws.send(JSON.stringify({ticks_history:"R_100",style:"ticks",count:5,end:"latest",subscribe:1,req_id:1}));
-ws.send(JSON.stringify({ticks:"R_100",subscribe:1,req_id:2}))});
-ws.on("message",(m)=>{const d=JSON.parse(m);if(d.tick)console.log(d.tick.epoch,d.tick.quote)});'
+# 2. mint a WebSocket URL for ONE account
+curl -X POST https://api.derivws.com/trading/v1/options/accounts/VRTC…/otp \
+  -H "Authorization: Bearer $DERIV_TOKEN" -H "Deriv-App-ID: $DERIV_APP_ID"
+# → { "data": { "url": "wss://api.derivws.com/trading/v1/options/ws/demo?otp=…" } }
 ```
 
-A blocked or filtered network fails during the TLS handshake (`socket disconnected before secure TLS connection`).
-That is a network-path problem, not a protocol problem — the same code works from an unfiltered host or a browser.
+Then connect to that URL and send trade messages directly — **do not** send an `authorize` message.
+
+```js
+ws.send(JSON.stringify({
+  proposal: 1, amount: 1, basis: "stake", contract_type: "CALL",
+  currency: "USD", duration: 5, duration_unit: "t", underlying_symbol: "R_100", req_id: 3,
+}));
+// → { proposal: { id, ask_price, payout, spot, longcode } }
+ws.send(JSON.stringify({ buy: "<proposal id>", price: 1, req_id: 4 }));
+// → { buy: { contract_id, buy_price, payout, balance_after, start_time, longcode } }
+ws.send(JSON.stringify({ proposal_open_contract: 1, contract_id: 123, subscribe: 1, req_id: 5 }));
+// → { proposal_open_contract: { is_sold, profit, entry_spot, exit_spot, current_spot, status } }
+```
+
+Rules that matter in practice:
+
+- **Buy by proposal id, exactly once.** If the response is lost, query the contract — never re-send `buy`.
+- **Do not reuse an OTP URL forever.** Re-mint it per session; treat it like a credential and never log it.
+- **Free demo balance:** `POST /trading/v1/options/accounts/{accountId}/reset-demo-balance` when a demo run
+  blows up.
+- Bulk purchase is the one flow that wants raw PATs per account in the request body with a `Deriv-App-ID` header —
+  it deliberately does *not* use the Bearer token.
+
+## 4. Rate limits (per socket unless stated)
+
+| Bucket | Limit |
+| --- | --- |
+| `portfolio`, `profit_table`, `statement` | 30 / min |
+| `proposal`, `proposal_open_contract`, `buy`, `sell` | 80 / min |
+| everything else (ticks, history, ping) | 220 / min |
+| REST, per logged-in user | 80 / min |
+| REST, per IP | 300 / min |
+
+Practical consequence: **one long-lived subscription beats polling**. A 320-tick history request per page view per
+visitor is fine; a poll loop at 1 Hz per user is not.
+
+## 5. Browser or server? Both.
+
+The awkward truth about hosting this on a CDN/serverless platform:
+
+- A serverless function **cannot hold a socket** between requests. Anything "live" it reports was true for that
+  invocation only.
+- A private host may be **blocked from opening outbound WSS to Deriv** (egress proxy). The browser on the
+  visitor's own network usually is not.
+- But the browser is not a reliable single source either: a visitor on a restricted corporate network may be the
+  blocked one.
+
+So this codebase does not pick one. It runs two real paths into one pipeline:
+
+| Path | Who holds the Deriv socket | Where ticks land |
+| --- | --- | --- |
+| `market` | the server (`src/lib/feed-hub.ts`) | hub buffer → engine + SSE |
+| `relayed` | a visitor's browser (`src/lib/deriv-stream.ts`) | `POST /api/feed/ingest` → **same** hub buffer + engine |
+
+`GET /api/feed/stream?symbol=R_100` (SSE) carries the hub buffer to the page, so every visitor sees the same tape
+the engine reasons about. The browser also opens its own direct socket and merges whichever arrives first; the
+snapshot's `transport` field says `direct` or `relay`, and the health payload's `dataPath` says `market`, `relayed`,
+`starting` or `offline`. Nothing is ever labelled live unless Deriv ticks are actually arriving.
+
+**What is never done:** generating ticks, interpolating between ticks, or replaying a stored tape as if it were
+current. When no path has data the engine skips the cycle, logs that it is waiting for Deriv, and funded
+execution stays blocked.
+
+## 6. Verification recipe
+
+```bash
+# is the API reachable at all? (no auth needed)
+curl https://api.derivws.com/v1/health              # → OK
+
+# is a socket up and ticking from this host?
+node -e 'const W=require("ws");const s=new W("wss://api.derivws.com/trading/v1/options/ws/public");
+s.on("open",()=>s.send(JSON.stringify({ticks:"R_100",subscribe:1,req_id:1})));
+s.on("message",m=>{console.log(String(m).slice(0,160));process.exit(0)});
+s.on("error",e=>{console.error("ERR",e.message);process.exit(1)})'
+
+# what is the app itself reporting?
+curl -s localhost:3000/api/feed | jq '.live, .derivSocket, .feed'
+curl -N localhost:3000/api/feed/stream?symbol=R_100 | head -5   # SSE snapshot + ticks
+```
+
+## 7. Sources
+
+- `https://developers.deriv.com/llms.txt` — index of every endpoint page (authoritative; the docs site itself
+  redirects and varies, the `llms/` markdown is stable).
+- `llms/getting-started.md`, `llms/authentication.md`, `llms/oauth.md` — transports, PAT vs OAuth, PKCE, scopes.
+- `llms/api-overview.md` — base URLs, gateways, rate limits.
+- `llms/ws-public.md`, `llms/ticks.md`, `llms/ticks-history.md` — market data.
+- `llms/get-accounts.md`, `llms/websocket.md`, `llms/proposal.md`, `llms/buy.md`,
+  `llms/proposal-open-contract.md`, `llms/reset-demo-balance.md` — trading.
+- `llms/errors.md`, `llms/workflows.md` — error codes, subscribe/unsubscribe patterns.

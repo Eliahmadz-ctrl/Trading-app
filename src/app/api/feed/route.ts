@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ensureFeed, getFeedHealth } from "@/lib/bot";
 import { feedHub } from "@/lib/feed-hub";
 import { SYMBOLS } from "@/lib/analysis";
+import { PUBLIC_WS } from "@/lib/deriv-v1";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -24,14 +25,19 @@ export async function GET(request: Request) {
   const feed = requested ? getFeedHealth(requested) : getFeedHealth();
   const health = requested ? (feed as ReturnType<typeof getFeedHealth>) : null;
 
+  // `derivSocket`: this server itself holds a live socket to Deriv right now.
+  // `live`: genuine Deriv ticks are flowing, by either path (socket or relay).
+  const rows = requested
+    ? [health as { status?: string; dataPath?: string }]
+    : Object.values(feed as Record<string, { status?: string; dataPath?: string }>);
+
   return NextResponse.json({
     ok: true,
-    // "live" only once Deriv has confirmed the subscription and ticks are flowing.
-    connected: requested
-      ? (health as { status?: string })?.status === "live"
-      : Object.values(feed as Record<string, { status?: string }>).some((entry) => entry.status === "live"),
+    derivSocket: rows.some((row) => row?.status === "live" && row?.dataPath === "market"),
+    live: rows.some((row) => row?.dataPath === "market" || row?.dataPath === "relayed"),
     transport: "wss",
-    endpoint: process.env.DERIV_WS_URL ?? "wss://ws.derivws.com/websockets/v3",
+    endpoint: process.env.DERIV_WS_URL ?? PUBLIC_WS,
+    api: "deriv-options-v1",
     appId: process.env.DERIV_APP_ID ?? "1089",
     feed,
     hubSymbols: Object.keys(feedHub().health() as Record<string, unknown>),

@@ -14,7 +14,14 @@ import type { Analysis } from "@/lib/analysis";
 export const accounts = pgTable("accounts", {
   id: serial("id").primaryKey(),
   label: text("label").notNull(),
+  /**
+   * Deriv v1 options account id (e.g. "VRTC1234567" / "CR1234567"). Trading is
+   * scoped per account through the OTP exchange, so this is the identifier every
+   * trade call needs. Kept under the historical `login_id` column name.
+   */
   loginId: text("login_id").notNull(),
+  /** Human label of the account from derivatives API (used for display only). */
+  loginIdAlias: text("login_id_alias"),
   token: text("token").notNull(),
   accountType: text("account_type").notNull().default("demo"),
   currency: text("currency").notNull().default("USD"),

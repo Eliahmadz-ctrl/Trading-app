@@ -23,7 +23,9 @@ export function LiveTape({ minConfidence = 68, duration = 5 }: { minConfidence?:
   const status = useMemo(() => {
     if (live.status === "live") {
       const cadence = live.cadence ? ` · ${(live.cadence / 1000).toFixed(1)}s` : "";
-      return { tone: "text-emerald-300", dot: "bg-rise", text: `Live Deriv feed connected${cadence}` };
+      // Name the pipe, not just "connected": direct socket vs same-origin relay.
+      const path = live.transport === "relay" ? " · via site relay" : live.transport === "direct" ? " · direct" : "";
+      return { tone: "text-emerald-300", dot: "bg-rise", text: `Live Deriv ticks${cadence}${path}` };
     }
     if (live.status === "connecting") {
       return { tone: "text-sky-300", dot: "bg-sky-400", text: "Connecting to Deriv's live feed…" };
@@ -35,7 +37,7 @@ export function LiveTape({ minConfidence = 68, duration = 5 }: { minConfidence?:
       return { tone: "text-rose-300", dot: "bg-fall", text: "Live feed offline in this browser" };
     }
     return { tone: "text-slate-500", dot: "bg-slate-500", text: "Starting live feed…" };
-  }, [live.status, live.cadence]);
+  }, [live.status, live.cadence, live.transport]);
 
   return (
     <div className="card overflow-hidden">

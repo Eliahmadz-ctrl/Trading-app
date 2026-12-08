@@ -17,6 +17,9 @@ type FeedHealthView = {
   reconnects: number;
   lastMessageAt: string | null;
   error: string | null;
+  /** "market" = this server holds the Deriv socket; "relayed" = a browser relays real ticks. */
+  dataPath?: "market" | "relayed" | "starting" | "offline";
+  source?: "server" | "browser-relay";
 };
 
 type MarketResponse = {
@@ -29,15 +32,24 @@ type MarketResponse = {
   error?: string;
 };
 
-/** Human label for the live Deriv stream's state. */
+/** Live = genuine Deriv ticks are arriving, by either real path. */
+function feedIsLive(feed: FeedHealthView | null): boolean {
+  return feed?.dataPath === "market" || feed?.dataPath === "relayed";
+}
+
+/**
+ * Human label for the Deriv stream. It names the path rather than hiding it:
+ * our own socket ("market") or a browser relaying real ticks ("relayed").
+ */
 function feedStatusLabel(feed: FeedHealthView | null): string {
-  if (feed?.status === "live") {
-    const cadence = feed.tickIntervalMs ? ` · ${(feed.tickIntervalMs / 1000).toFixed(1)}s` : "";
-    return `Live deriv feed${cadence}`;
+  if (feedIsLive(feed)) {
+    const cadence = feed?.tickIntervalMs ? ` · ${(feed.tickIntervalMs / 1000).toFixed(1)}s` : "";
+    const path = feed?.dataPath === "relayed" ? " · relayed by browser" : "";
+    return `Live Deriv feed${cadence}${path}`;
   }
-  if (feed?.status === "connecting") return "Connecting…";
+  if (feed?.status === "connecting" || feed?.dataPath === "starting") return "Connecting…";
   if (feed?.status === "reconnecting") return "Reconnecting…";
-  if (feed?.status === "offline") return "Offline";
+  if (feed?.status === "offline" || feed?.dataPath === "offline") return "Feed offline";
   return "Deriv feed";
 }
 
@@ -247,20 +259,25 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
         <div>
           <div className="flex items-center gap-2">
             <span className="pill pill-lime">Trading terminal</span>
-            <span className="pill">Deriv API v3</span>
+            <span className="pill">Deriv Options API v1</span>
             <span
               className={`flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] ${
-                feedHealth?.status === "live"
+                feedIsLive(feedHealth)
                   ? "text-emerald-300"
                   : feedHealth?.status === "reconnecting" || feedHealth?.status === "connecting"
                     ? "text-sky-300"
                     : "text-amber-300"
               }`}
-              title={feedHealth?.error ?? "Persistent Deriv WebSocket"}
+              title={
+                feedHealth?.error ??
+                (feedHealth?.dataPath === "relayed"
+                  ? "Ticks are genuine Deriv market data, relayed to the server by a browser"
+                  : "Persistent Deriv WebSocket (Options API v1 public gateway)")
+              }
             >
               <span
                 className={`live-dot h-1.5 w-1.5 rounded-full ${
-                  feedHealth?.status === "live"
+                  feedIsLive(feedHealth)
                     ? "bg-rise"
                     : feedHealth?.status === "reconnecting" || feedHealth?.status === "connecting"
                       ? "bg-sky-400"
@@ -268,7 +285,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
                 }`}
               />
               {feedStatusLabel(feedHealth)}
-              {feedHealth && feedHealth.reconnects > 0 && feedHealth.status === "live" && (
+              {feedHealth && feedHealth.reconnects > 0 && feedIsLive(feedHealth) && (
                 <span className="text-slate-500">· {feedHealth.reconnects}re</span>
               )}
             </span>

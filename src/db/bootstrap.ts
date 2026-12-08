@@ -125,6 +125,9 @@ const STATEMENTS = [
   sql`CREATE INDEX IF NOT EXISTS signals_symbol_idx ON signals (symbol)`,
   sql`CREATE INDEX IF NOT EXISTS signals_status_idx ON signals (status)`,
   sql`CREATE INDEX IF NOT EXISTS trades_status_idx ON trades (status)`,
+  // ---- migrations -------------------------------------------------------
+  // v1 options API stores an explicit account id + its display alias.
+  sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS login_id_alias text`,
 ];
 
 /** DDL statements, exposed so non-Postgres drivers (PGlite) can replay them. */
