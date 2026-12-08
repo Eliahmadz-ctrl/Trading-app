@@ -138,7 +138,7 @@ const STATEMENTS = [
   sql`CREATE TABLE IF NOT EXISTS deriv_apps (
     id serial PRIMARY KEY,
     client_id text NOT NULL,
-    client_secret text NOT NULL,
+    client_secret text NOT NULL DEFAULT '',
     redirect_uri text NOT NULL,
     scopes text NOT NULL DEFAULT 'trade',
     created_at timestamptz NOT NULL DEFAULT now(),

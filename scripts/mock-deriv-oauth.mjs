@@ -80,8 +80,18 @@ createServer((req, res) => {
       const redirectUri = form.get("redirect_uri");
 
       if (grant !== "authorization_code") return json(400, { error: "unsupported_grant_type" });
-      if (clientId !== CLIENT_ID || clientSecret !== CLIENT_SECRET) {
+      if (clientId !== CLIENT_ID) {
+        return json(401, { error: "invalid_client", error_description: "unknown client_id" });
+      }
+      // Deriv's documented PKCE exchange sends no secret. Only demand one when the
+      // operator configured the mock as a confidential client (MOCK_REQUIRE_SECRET=1),
+      // so the normal path is exercised exactly as Deriv describes it.
+      const secretRequired = process.env.MOCK_REQUIRE_SECRET === "1";
+      if (secretRequired && clientSecret !== CLIENT_SECRET) {
         return json(401, { error: "invalid_client", error_description: "client authentication failed" });
+      }
+      if (!secretRequired && clientSecret && clientSecret !== CLIENT_SECRET) {
+        return json(401, { error: "invalid_client", error_description: "unexpected client_secret" });
       }
       const record = code ? codes.get(code) : undefined;
       if (!record) return json(400, { error: "invalid_grant", error_description: "code not found or already used" });
@@ -135,5 +145,8 @@ createServer((req, res) => {
 
   return json(404, { error: "not found" });
 }).listen(PORT, "127.0.0.1", () => {
-  console.log(`mock Deriv OAuth on http://127.0.0.1:${PORT} (client_id ${CLIENT_ID})`);
+  console.log(
+    `mock Deriv OAuth on http://127.0.0.1:${PORT} (client_id ${CLIENT_ID}, ` +
+      `${process.env.MOCK_REQUIRE_SECRET === "1" ? "confidential client" : "public client — no secret required"})`,
+  );
 });

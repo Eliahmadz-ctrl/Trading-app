@@ -167,9 +167,14 @@ export type Runtime = typeof runtime.$inferSelect;
  */
 export const derivApps = pgTable("deriv_apps", {
   id: serial("id").primaryKey(),
-  /** OAuth2 client_id — identical to the `Deriv-App-ID` header value. */
+  /** The registered OAuth 2.0 client id (an App ID from developers.deriv.com). */
   clientId: text("client_id").notNull(),
-  clientSecret: text("client_secret").notNull(),
+  /**
+   * Optional. Deriv's documented PKCE flow is a *public client* flow and does not
+   * use a secret, so this stays empty for the normal path. It is only stored if
+   * someone supplies one — a confidential client would need it.
+   */
+  clientSecret: text("client_secret").notNull().default(""),
   redirectUri: text("redirect_uri").notNull(),
   /** Space-separated scopes requested at authorisation time. */
   scopes: text("scopes").notNull().default("trade"),

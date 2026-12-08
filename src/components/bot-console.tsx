@@ -890,11 +890,20 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
               )}
               <div className="mt-2 flex gap-2">
                 <a
-                  href="/api/deriv/oauth/start"
+                  href={oauth?.configured ? "/api/deriv/oauth/start" : "/api/deriv/oauth/start"}
+                  target={oauth?.configured ? undefined : "_self"}
                   className="btn btn-ghost flex-1 !py-1.5 text-center text-[11.5px]"
-                  title="Redirects to Deriv to approve this app"
+                  title={
+                    oauth?.configured
+                      ? "Redirects to Deriv to approve this app"
+                      : "Opens the one-time setup page: register a Deriv OAuth app"
+                  }
                 >
-                  {oauth?.status === "ready" ? "Re-authorise" : "Sign in with Deriv"}
+                  {oauth?.status === "ready"
+                    ? "Re-authorise"
+                    : oauth?.configured
+                      ? "Sign in with Deriv"
+                      : "Set up Deriv sign-in"}
                 </a>
                 <button
                   type="button"
@@ -918,18 +927,18 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
               </div>
               {!oauth?.configured && (
                 <p className="mt-2 text-[9.5px] leading-relaxed text-slate-500">
-                  No OAuth app registered yet. Create one at{" "}
+                  No Deriv OAuth app registered yet. Create one at{" "}
                   <a
-                    href="https://developers.deriv.com"
+                    href="https://developers.deriv.com/dashboard"
                     target="_blank"
                     rel="noreferrer"
                     className="text-lime hover:underline"
                   >
                     developers.deriv.com
                   </a>{" "}
-                  with scopes <span className="mono text-slate-400">trade account_manage</span>, then open{" "}
-                  <span className="mono text-slate-400">/api/deriv/oauth/start?clientId=…&amp;clientSecret=…</span>{" "}
-                  once to register it. The secret is encrypted and never stored in the page.
+                  with scopes <span className="mono text-slate-400">trade account_manage</span> and the redirect URI
+                  shown above. <strong className="text-slate-400">Set up Deriv sign-in</strong> walks you through it —
+                  only an App ID is needed. Deriv&apos;s PKCE flow takes no client secret.
                 </p>
               )}
             </div>

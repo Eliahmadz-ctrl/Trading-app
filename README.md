@@ -62,12 +62,18 @@ by the browser.
 
 ### Option 1 - Sign in with Deriv (recommended)
 
-1. Register an app at `developers.deriv.com` and set its redirect URI to
+1. Register an app at `developers.deriv.com` (OAuth 2.0 type) and set its redirect URI to
    `https://<your-host>/api/deriv/oauth/callback` (or whatever `DERIV_REDIRECT_URI` says).
-2. Open `/dashboard`, expand **Sign in with Deriv**, and enter the client id + secret **once**. The secret is
-   encrypted at rest; the browser never handles it again.
+2. Open `/dashboard` → **Sign in with Deriv**. With nothing registered yet that opens a one-time setup page: paste
+   the **App ID**, press Continue. **No client secret is needed** — see below.
 3. Approve on Deriv. You land back on the dashboard with the account linked and usable immediately.
 4. **Demo accounts are preferred**; a live account is linked but never auto-armed.
+
+**Why there is no secret.** Deriv's documented token exchange is
+`grant_type=authorization_code&client_id&code&code_verifier&redirect_uri` — no `client_secret`. That is a *public
+client* PKCE flow, and the verifier (which only this server ever holds) is what proves possession of the code. A
+secret is therefore optional in this app: supply `DERIV_CLIENT_SECRET` only if you registered a confidential client.
+Making it mandatory would break the standard flow.
 
 How the flow is kept safe:
 

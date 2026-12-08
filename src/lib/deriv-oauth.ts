@@ -17,6 +17,12 @@ import crypto from "node:crypto";
  *
  *   authorize  https://auth.deriv.com/oauth2/auth
  *   token      https://auth.deriv.com/oauth2/token
+ *
+ * This is a *public client* flow: the token request carries
+ * grant_type, client_id, code, code_verifier and redirect_uri — and no client
+ * secret. The verifier is the proof of possession, which is the whole point of
+ * PKCE. A secret is supported only for the unusual case of a confidential
+ * client; requiring one by default would break Deriv's documented exchange.
  */
 
 const AUTHORIZE_URL = process.env.DERIV_OAUTH_AUTHORIZE_URL?.trim() || "https://auth.deriv.com/oauth2/auth";
@@ -76,7 +82,8 @@ export type TokenResponse = {
  */
 export async function exchangeCodeForToken(input: {
   clientId: string;
-  clientSecret: string;
+  /** Omit for Deriv's public-client PKCE flow, which is the documented path. */
+  clientSecret?: string | null;
   code: string;
   redirectUri: string;
   codeVerifier: string;
@@ -84,11 +91,14 @@ export async function exchangeCodeForToken(input: {
   const body = new URLSearchParams({
     grant_type: "authorization_code",
     client_id: input.clientId,
-    client_secret: input.clientSecret,
     code: input.code,
     redirect_uri: input.redirectUri,
     code_verifier: input.codeVerifier,
   });
+  // Deriv's docs: grant_type, client_id, code, code_verifier, redirect_uri. No
+  // secret. Only send one if an operator explicitly configured a confidential
+  // client, and never an empty string.
+  if (input.clientSecret?.trim()) body.set("client_secret", input.clientSecret.trim());
 
   let response: Response;
   try {
@@ -172,8 +182,9 @@ export function resolveRedirectUri(requestUrl: string): string {
  */
 export function envClientCredentials(): { clientId: string; clientSecret: string } | null {
   const clientId = process.env.DERIV_CLIENT_ID?.trim() ?? "";
-  const clientSecret = process.env.DERIV_CLIENT_SECRET?.trim() ?? "";
-  return clientId && clientSecret ? { clientId, clientSecret } : null;
+  if (!clientId) return null;
+  // The secret is optional: PKCE is what secures this flow for a public client.
+  return { clientId, clientSecret: process.env.DERIV_CLIENT_SECRET?.trim() ?? "" };
 }
 
 /** Name of the short-lived cookie that carries the in-flight PKCE handshake. */

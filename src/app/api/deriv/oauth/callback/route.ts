@@ -119,6 +119,8 @@ export async function GET(request: Request) {
   }
 
   // Env credentials first (durable across cold instances), then the stored app.
+  // The secret is optional: Deriv's PKCE flow is a public-client flow, so an
+  // empty value here is normal and must not block the exchange.
   const fromEnv = envClientCredentials();
   let clientSecret = "";
   if (fromEnv && fromEnv.clientId === clientId) {
@@ -126,14 +128,6 @@ export async function GET(request: Request) {
   } else {
     const [app] = await db.select().from(derivApps).where(eq(derivApps.clientId, clientId)).limit(1);
     clientSecret = app ? decryptToken(app.clientSecret) : "";
-  }
-  if (!clientSecret) {
-    return back(request, {
-      oauth: "error",
-      reason:
-        "No client secret on file for this app. Set DERIV_CLIENT_SECRET in the deployment, or start the flow with " +
-        "clientSecret=… to register it.",
-    });
   }
 
   // Deriv requires the exact registered redirect_uri — prefer the stored one.

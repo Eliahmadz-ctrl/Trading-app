@@ -11,7 +11,8 @@ Two runtime variables matter:
 | --- | --- | --- |
 | `DATABASE_URL` | yes | PostgreSQL connection string |
 | `APP_SECRET` | strongly recommended | AES-256-GCM key material for stored Deriv tokens |
-| `DERIV_CLIENT_ID` / `DERIV_CLIENT_SECRET` | recommended for OAuth | your registered app's credentials, so **every instance** has them. Without these the app registers itself from the dashboard into the database, which is fine on a single long-lived server but not on a serverless host that starts cold instances. The secret is read from env only; it is never sent to the browser. |
+| `DERIV_CLIENT_ID` | recommended for OAuth | the App ID of your registered OAuth app, so **every instance** has it. Without it the app can register itself from the dashboard, which is fine on a single long-lived server but not on a serverless host that starts cold instances. |
+| `DERIV_CLIENT_SECRET` | **usually not needed** | Deriv's PKCE flow is a public-client flow whose token exchange sends no secret. Set it only for a confidential client. |
 | `DERIV_REDIRECT_URI` | recommended for OAuth | must match the redirect URI registered for your Deriv app, e.g. `https://<host>/api/deriv/oauth/callback`. If unset it is derived from the incoming request origin. |
 | `DERIV_APP_ID` | only for PAT auth | sent as the `Deriv-App-ID` header. A Personal Access Token is bound to the app it was created under — the header must match or Deriv returns `401`. Register your own app at `developers.deriv.com` (or use `1089`). Never fabricated: if unset, the app says so. Each connected account stores the app id that accepted it. **OAuth tokens do not use it.** |
 | `CRON_SECRET` | optional | protects `/api/cron` so only your scheduler advances the engine |
@@ -33,7 +34,7 @@ Two runtime variables matter:
 4. Add environment variables for Production (and Preview):
    - `DATABASE_URL`
    - `APP_SECRET` (e.g. `openssl rand -hex 32`)
-   - `DERIV_CLIENT_ID` / `DERIV_CLIENT_SECRET` (from `developers.deriv.com`)
+   - `DERIV_CLIENT_ID` (the App ID from `developers.deriv.com`)
    - `DERIV_REDIRECT_URI=https://<project>.vercel.app/api/deriv/oauth/callback`
    - `CRON_SECRET` (e.g. `openssl rand -hex 24`)
 5. Deploy, then open `https://<project>.vercel.app/api/health` — expect `schema: ready`.
@@ -114,7 +115,7 @@ The image uses Next.js standalone output (`node server.js`), runs as a non-root 
 | OAuth: "redirect_uri_mismatch" / `invalid_request` on the callback | The redirect URI registered on `developers.deriv.com` must match **exactly** — scheme, host, path. Set `DERIV_REDIRECT_URI` to the same string; the dashboard panel displays the value the server uses. |
 | `/api/health` says `durable: false` (`dbKind: "pglite"`) | No `DATABASE_URL`. The embedded database lives inside a function instance, so a stored authorisation disappears on a cold start and `/api/health` reports it. Market data, paper trading and the charts still work. Add a real Postgres URL (Neon/Supabase free tier) for anything that must persist. |
 | OAuth: the grant stops working after an hour or two | Expected. Deriv issues no refresh token, so the access token expires. `oauth_status` reports `expired` and the panel asks you to sign in again. |
-| OAuth: `invalid_client` on the token exchange | The stored client id/secret pair was rejected — re-register the app from the dashboard with the correct secret. |
+| OAuth: `invalid_client` on the token exchange | The `client_id` was rejected. Check it is the App ID of an **OAuth 2.0** app, not a PAT-era App ID. Use `?reset=1` on the start URL to clear a stored value and re-register. |
 | PAT: `Deriv-App-ID header is required for PAT tokens` | `DERIV_APP_ID` is not set on the deployment. Add it and redeploy. |
 | `401` with a token that looks correct | Almost always the **app id**: a PAT is only valid under the `Deriv-App-ID` it was created for. `POST /api/deriv/diagnose` with `{ "token": "…" }` tries the deployment's app id and Deriv's public id and reports each verdict. |
 | `Deriv said: "Invalid token" (InvalidToken)` | The token is revoked, mistyped or expired — create a new one. The diagnose endpoint shows which API and app id rejected it. |
