@@ -18,9 +18,9 @@ const DEFAULT_ENDPOINTS = [
 ];
 
 /**
- * Endpoints to try, in order. `DERIV_WS_URL` overrides them — used to point the
- * feed at a local Deriv-protocol simulator during testing, or at a regional
- * gateway if the public edge is blocked from a host.
+ * Endpoints to try, in order. `DERIV_WS_URL` overrides them — used to reach a
+ * regional Deriv gateway when the public edge is blocked from a host, or to run
+ * the feed against a local test double.
  */
 export function derivEndpoints(): string[] {
   const override = process.env.DERIV_WS_URL?.trim();

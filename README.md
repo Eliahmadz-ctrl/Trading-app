@@ -65,7 +65,7 @@ Engine calls: `authorize`, `balance`, `ticks_history`, `proposal`, `buy` (by pro
 - max concurrent positions, session trade cap, trade cooldown
 - take-profit, stop-loss, consecutive-loss halt (stops the engine)
 - optional martingale, capped by steps and max stake, **off by default**
-- funded execution is blocked if the market feed is the labelled simulated fallback
+- funded execution is blocked when no live Deriv tape is available (prices are never fabricated)
 - account/token type must match the engine mode (a demo token can never place real-money trades)
 
 ## API
@@ -104,13 +104,34 @@ Market data comes from one long-lived Deriv WebSocket per market, held open for 
 Inspect it any time with `GET /api/feed` (or `?symbol=R_50`) — status, buffered ticks, ticks received, measured
 tick cadence, reconnect count, next retry and last error. `GET /api/health` includes `R_100`'s feed block.
 
-If the host cannot reach Deriv at all, the engine keeps retrying in the background and clearly labels a
-deterministic simulated tape (`source: "simulated"`, `runtime.feedSource`, and the terminal's feed badge); funded
-execution stays blocked until the real stream is live again.
+**The browser is the primary live feed.** Because Deriv's public market-data feed needs no credentials and allows
+cross-origin connections, each visitor's browser holds its own genuine `wss://ws.derivws.com` socket
+(`src/lib/deriv-stream.ts`) and runs the confluence engine over those ticks locally. On a serverless host this is
+what keeps the tape, chart and verdict live — the server process simply cannot hold a socket. The browser client
+seeds with `ticks_history`, subscribes to `ticks`, pings every 20 s (Deriv closes idle sessions after 2 minutes),
+reconnects with backoff and re-subscribes automatically.
 
-**Serverless caveat.** A persistent socket needs a process that stays up. On Vercel the function is frozen
-between requests, so the hub reconnects per invocation; use a long-running host (Render, Railway, Fly, Docker, a
-VPS) for an always-on feed.
+The server-side hub (`src/lib/feed-hub.ts`) is the same protocol for long-running hosts, where it also drives
+auto-execution. **Prices are never fabricated**: with no live tape the engine skips the cycle, logs that it is
+waiting for Deriv, and funded execution stays blocked.
+
+**Serverless caveat.** A persistent *server* socket needs a process that stays up, so on Vercel the hub only lives
+for the duration of an invocation. The site is still fully live because the browser holds the feed; use a
+long-running host (Render, Railway, Fly, Docker, a VPS) when you want the server-side hub driving auto-execution
+continuously.
+
+## Database
+
+`DATABASE_URL` is optional:
+
+| `DATABASE_URL` | Storage | Use case |
+| --- | --- | --- |
+| set | PostgreSQL over a pooled connection | production, shared state across instances |
+| unset | PGlite — PostgreSQL compiled to WASM, in-process | zero-config deploys and previews |
+
+Both run the identical schema (`src/db/bootstrap.ts`), so signals, positions, paper trades and the risk rails work
+either way. `GET /api/health` reports `dbKind` so you can see which is active. On serverless, PGlite data lives in
+the warm instance only — point `DATABASE_URL` at a real Postgres for durable multi-instance history.
 
 ### Testing the feed without Deriv access
 

@@ -217,7 +217,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
       const json = (await response.json()) as { ok: boolean; result?: BacktestResult; error?: string };
       if (json.ok && json.result) {
         setBacktest(json.result);
-        setToast({ kind: "ok", text: `Backtest complete — ${json.result.trades.length} simulated trades` });
+        setToast({ kind: "ok", text: `Backtest complete — ${json.result.trades.length} replayed trades` });
       } else {
         setToast({ kind: "err", text: json.error ?? "Backtest failed" });
       }
@@ -431,7 +431,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
             <label>
               <span className="field-label">Start mode</span>
               <select value={startMode} onChange={(event) => setStartMode(event.target.value as "paper" | "demo" | "live")} className="field">
-                <option value="paper">Paper · simulated</option>
+                <option value="paper">Paper · no token</option>
                 <option value="demo" disabled={!hasDemoAccount}>Demo · {hasDemoAccount ? "token" : "connect"}</option>
                 <option value="live" disabled={!hasLiveAccount}>Live · real money</option>
               </select>

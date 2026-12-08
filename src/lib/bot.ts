@@ -89,7 +89,7 @@ function utcDayKey(date = new Date()): string {
 /* Market data with graceful fallback                                 */
 /* ------------------------------------------------------------------ */
 
-/** How long a symbol may serve the labelled simulated tape before failing over. */
+/** How long a request waits for the live tape before reporting no data. */
 const FEED_GRACE_MS = 4_000;
 
 export async function getMarket(symbol: string, force = false): Promise<MarketSnapshot> {
@@ -577,7 +577,7 @@ async function executeCycle(trigger: "auto" | "manual" | "poll"): Promise<CycleR
   let tradeId: number | null = null;
   const fundedBlocked = gate.mode !== "paper" && market.source !== "deriv";
   if (fundedBlocked && gate.allowed && analysis.actionable) {
-    await logEvent("warning", "Funded execution blocked: market feed is simulated, not Deriv live data");
+    await logEvent("warning", "Funded execution blocked: no live Deriv feed, refusing to trade");
   }
   if (gate.allowed && analysis.actionable && !fundedBlocked) {
     if (gate.mode === "paper") {

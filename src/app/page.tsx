@@ -324,7 +324,7 @@ export default async function HomePage() {
               {[
                 ["Demo account", "Login IDs beginning with VRTC are virtual. Perfect for validating the full order loop without risking a cent."],
                 ["Live account", "Real tokens stay behind a typed LIVE interlock. The engine also caps each stake at 4% of the account balance."],
-                ["Paper mode", "No token at all. Signals execute against a local simulator so you can inspect the logic first."],
+                ["Paper mode", "No token at all. Signals execute against the live Deriv tape so you can inspect the logic first."],
               ].map(([title, body]) => (
                 <div key={title} className="flex gap-3 rounded-xl border border-white/7 bg-white/[0.02] p-3.5">
                   <span className="mt-0.5 h-2 w-2 shrink-0 rounded-full bg-lime" />
