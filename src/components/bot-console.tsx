@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLiveSymbol } from "@/lib/deriv-stream";
 import type { Analysis, Tick } from "@/lib/analysis";
 import { MARKETS } from "@/lib/analysis";
-import type { BacktestResult, BotState, ConfigDTO } from "@/lib/types";
+import type { BacktestResult, BotState, ConfigDTO, OAuthStatusDTO } from "@/lib/types";
 import { EquityCurve, Gauge, Meter, PriceChart } from "@/components/charts";
 import { SignalCard } from "@/components/signal-card";
 
@@ -77,6 +77,7 @@ function statusPill(status: string) {
 
 export function BotConsole({ initialState }: { initialState: BotState }) {
   const [state, setState] = useState<BotState>(initialState);
+  const [oauth, setOauth] = useState<OAuthStatusDTO | null>(null);
   const [viewSymbol, setViewSymbol] = useState<string>(initialState.config.symbol);
   const [tab, setTab] = useState<"signals" | "positions" | "activity" | "backtest">("signals");
   const [busy, setBusy] = useState<string | null>(null);
@@ -126,8 +127,15 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action, ...payload }),
         });
-        const json = (await response.json()) as { ok: boolean; message?: string; error?: string; state?: BotState };
+        const json = (await response.json()) as {
+          ok: boolean;
+          message?: string;
+          error?: string;
+          state?: BotState;
+          oauth?: OAuthStatusDTO | null;
+        };
         if (json.state) setState(json.state);
+        if (json.oauth) setOauth(json.oauth);
         if (json.ok) {
           setToast({ kind: "ok", text: json.message ?? "Done" });
         } else {
@@ -811,81 +819,157 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
               )}
             </div>
 
-            <div className="mt-3">
-              <label className="field-label" htmlFor="deriv-token">Deriv API token (trade scope)</label>
-              <input
-                id="deriv-token"
-                type="password"
-                value={token}
-                onChange={(event) => setToken(event.target.value)}
-                placeholder="Your Deriv API token (PAT)"
-                className="field mono !text-[11.5px]"
-                autoComplete="off"
-              />
-              <div className="mt-2 flex gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const ok = await call("connect", { token });
-                    if (ok) setToken("");
-                  }}
-                  disabled={busy !== null || token.length < 10}
-                  className="btn btn-ghost flex-1 !py-1.5 text-[11.5px]"
+            {/* ---- OAuth 2.0: the primary way in ---- */}
+            <div className="mt-3 rounded-xl border border-lime/20 bg-lime/[0.04] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold text-white">Sign in with Deriv</p>
+                <span
+                  className={`pill !px-1.5 !py-0.5 !text-[8.5px] ${
+                    oauth?.status === "ready" ? "pill-rise" : oauth?.status === "expired" ? "pill-fall" : ""
+                  }`}
                 >
-                  {busy === "connect" ? "Verifying with Deriv…" : "Connect demo or live account"}
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setBusy("diagnose");
-                    try {
-                      const response = await fetch("/api/deriv/diagnose", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ token }),
-                      });
-                      const json = (await response.json()) as {
-                        ok?: boolean;
-                        error?: string;
-                        verdict?: string;
-                        token?: string;
-                        checks?: Array<{ label: string; ok: boolean; detail: string }>;
-                      };
-                      if (!json.ok) {
-                        setToast({ kind: "err", text: json.error ?? "Could not test the token" });
-                        return;
-                      }
-                      const lines = (json.checks ?? []).map(
-                        (check) => `${check.ok ? "✓" : "✗"} ${check.label}\n   ${check.detail}`,
-                      );
-                      setToast({
-                        kind: "ok",
-                        text: json.verdict ?? "Token tested",
-                        detail: [`Token ${json.token}`, ...lines].join("\n"),
-                      });
-                    } catch {
-                      setToast({ kind: "err", text: "Could not reach the diagnostics endpoint" });
-                    } finally {
-                      setBusy(null);
-                    }
-                  }}
-                  disabled={busy !== null || token.length < 10}
-                  className="btn btn-ghost !py-1.5 px-3 text-[11.5px]"
-                  title="Ask Deriv what it thinks of this token, before storing it"
-                >
-                  {busy === "diagnose" ? "Testing…" : "Test"}
-                </button>
+                  {oauth?.status === "ready" ? "authorised" : oauth?.status === "expired" ? "expired" : "not linked"}
+                </span>
               </div>
-              <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
-                Create a token at{" "}
-                <a href="https://app.deriv.com/account/api-token" target="_blank" rel="noreferrer" className="text-lime hover:underline">
-                  app.deriv.com/account/api-token
-                </a>{" "}
-                with <span className="text-slate-300">Read</span> + <span className="text-slate-300">Trade</span>. A token from that page
-                authorises one account, so add your demo and real tokens separately. Press <span className="text-slate-300">Test</span> first to
-                see exactly what Deriv says about it. Tokens are AES-encrypted at rest and never returned to the browser.
+              <p className="mt-1 text-[10px] leading-relaxed text-slate-400">
+                OAuth 2.0 with PKCE. You approve this app on Deriv and never paste a credential — the access token is
+                scoped, stored encrypted and expires. There is no refresh token, so you will sign in again when it lapses.
               </p>
+              {oauth?.expiresAt && oauth.status === "ready" && (
+                <p className="mt-1 text-[10px] text-slate-500">
+                  Expires {new Date(oauth.expiresAt).toISOString().slice(0, 16).replace("T", " ")} UTC
+                </p>
+              )}
+              {oauth?.message && oauth.status !== "ready" && (
+                <p className="mt-1 text-[10px] leading-relaxed text-amber-300">{oauth.message}</p>
+              )}
+              {oauth?.redirectUri && (
+                <p className="mt-1 break-all text-[9.5px] leading-relaxed text-slate-500">
+                  Redirect URI registered with Deriv: <span className="mono text-slate-400">{oauth.redirectUri}</span>
+                </p>
+              )}
+              <div className="mt-2 flex gap-2">
+                <a
+                  href="/api/deriv/oauth/start"
+                  className="btn btn-ghost flex-1 !py-1.5 text-center text-[11.5px]"
+                  title="Redirects to Deriv to approve this app"
+                >
+                  {oauth?.status === "ready" ? "Re-authorise" : "Sign in with Deriv"}
+                </a>
+                <button
+                  type="button"
+                  onClick={() => void call("connect_oauth")}
+                  disabled={busy !== null || oauth?.status !== "ready"}
+                  className="btn btn-ghost !py-1.5 px-3 text-[11.5px]"
+                  title="Attach the account behind the current authorisation"
+                >
+                  {busy === "connect_oauth" ? "Linking…" : "Link account"}
+                </button>
+                {oauth?.status !== "missing" && (
+                  <button
+                    type="button"
+                    onClick={() => void call("disconnect_oauth")}
+                    disabled={busy !== null}
+                    className="rounded-md border border-fall/25 px-2 py-1 text-[10px] text-rose-300 hover:bg-fall/10"
+                  >
+                    Revoke
+                  </button>
+                )}
+              </div>
+              {!oauth?.configured && (
+                <p className="mt-2 text-[9.5px] leading-relaxed text-slate-500">
+                  No OAuth app registered yet. Create one at{" "}
+                  <a
+                    href="https://developers.deriv.com"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-lime hover:underline"
+                  >
+                    developers.deriv.com
+                  </a>{" "}
+                  with scopes <span className="mono text-slate-400">trade account_manage</span>, then open{" "}
+                  <span className="mono text-slate-400">/api/deriv/oauth/start?clientId=…&amp;clientSecret=…</span>{" "}
+                  once to register it. The secret is encrypted and never stored in the page.
+                </p>
+              )}
             </div>
+
+            {/* ---- PAT: still supported, clearly secondary ---- */}
+            <details className="mt-3 rounded-xl border border-white/8 bg-black/25 p-3">
+              <summary className="cursor-pointer text-[11px] font-semibold text-slate-300">
+                Or connect a Personal Access Token
+              </summary>
+              <div className="mt-2">
+                <label className="field-label" htmlFor="deriv-token">Deriv API token</label>
+                <input
+                  id="deriv-token"
+                  type="password"
+                  value={token}
+                  onChange={(event) => setToken(event.target.value)}
+                  placeholder="Paste a PAT"
+                  className="field mono !text-[11.5px]"
+                  autoComplete="off"
+                />
+                <div className="mt-2 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await call("connect", { token });
+                      if (ok) setToken("");
+                    }}
+                    disabled={busy !== null || token.length < 10}
+                    className="btn btn-ghost flex-1 !py-1.5 text-[11.5px]"
+                  >
+                    {busy === "connect" ? "Verifying with Deriv…" : "Connect token"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setBusy("diagnose");
+                      try {
+                        const response = await fetch("/api/deriv/diagnose", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ token }),
+                        });
+                        const json = (await response.json()) as {
+                          ok?: boolean;
+                          error?: string;
+                          verdict?: string;
+                          token?: string;
+                          checks?: Array<{ label: string; ok: boolean; detail: string }>;
+                        };
+                        if (!json.ok) {
+                          setToast({ kind: "err", text: json.error ?? "Could not test the token" });
+                          return;
+                        }
+                        const lines = (json.checks ?? []).map(
+                          (check) => `${check.ok ? "✓" : "✗"} ${check.label}\n   ${check.detail}`,
+                        );
+                        setToast({
+                          kind: "ok",
+                          text: json.verdict ?? "Token tested",
+                          detail: [`Token ${json.token}`, ...lines].join("\n"),
+                        });
+                      } catch {
+                        setToast({ kind: "err", text: "Could not reach the diagnostics endpoint" });
+                      } finally {
+                        setBusy(null);
+                      }
+                    }}
+                    disabled={busy !== null || token.length < 10}
+                    className="btn btn-ghost !py-1.5 px-3 text-[11.5px]"
+                    title="Ask Deriv what it thinks of this token, before storing it"
+                  >
+                    {busy === "diagnose" ? "Testing…" : "Test"}
+                  </button>
+                </div>
+                <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
+                  A PAT works too, but it is a long-lived secret you have to copy by hand and it is bound to one app id.
+                  OAuth is the better default. Tokens are AES-encrypted at rest and never returned to the browser.
+                </p>
+              </div>
+            </details>
           </div>
 
           <div className={`card p-4 sm:p-5 ${config.liveArmed ? "!border-fall/35" : ""}`}>

@@ -1,0 +1,163 @@
+import crypto from "node:crypto";
+
+/**
+ * Deriv OAuth 2.0 — Authorization Code flow with PKCE (RFC 7636).
+ *
+ * Chosen over Personal Access Tokens because:
+ *   • the user never copies a long-lived credential into the app;
+ *   • Deriv issues a scoped access token that *expires*, and we read the
+ *     lifetime from `expires_in` rather than assuming one;
+ *   • the access token identifies the application, so no `Deriv-App-ID`
+ *     header is needed on REST calls;
+ *   • it is the documented route for web applications.
+ *
+ * There is no refresh token: when the token expires the user runs the flow
+ * again. `expires_at` is stored so the console can say "re-authorise" instead
+ * of failing with a bare 401.
+ *
+ *   authorize  https://auth.deriv.com/oauth2/auth
+ *   token      https://auth.deriv.com/oauth2/token
+ */
+
+const AUTHORIZE_URL = process.env.DERIV_OAUTH_AUTHORIZE_URL?.trim() || "https://auth.deriv.com/oauth2/auth";
+const TOKEN_URL = process.env.DERIV_OAUTH_TOKEN_URL?.trim() || "https://auth.deriv.com/oauth2/token";
+
+/** Scopes this app needs: read accounts + place trades. */
+export const DEFAULT_SCOPES = "trade account_manage";
+
+export type PkcePair = { codeVerifier: string; codeChallenge: string; codeChallengeMethod: "S256" };
+
+function base64Url(buffer: Buffer): string {
+  return buffer.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** 32 random bytes → 43-character verifier; challenge = BASE64URL(SHA256(verifier)). */
+export function createPkce(): PkcePair {
+  const codeVerifier = base64Url(crypto.randomBytes(32));
+  const codeChallenge = base64Url(crypto.createHash("sha256").update(codeVerifier).digest());
+  return { codeVerifier, codeChallenge, codeChallengeMethod: "S256" };
+}
+
+export function createState(): string {
+  return base64Url(crypto.randomBytes(24));
+}
+
+export type AuthorizeUrlInput = {
+  clientId: string;
+  redirectUri: string;
+  scopes: string;
+  state: string;
+  codeChallenge: string;
+};
+
+export function buildAuthorizeUrl(input: AuthorizeUrlInput): string {
+  const url = new URL(AUTHORIZE_URL);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", input.clientId);
+  url.searchParams.set("redirect_uri", input.redirectUri);
+  url.searchParams.set("scope", input.scopes);
+  url.searchParams.set("state", input.state);
+  url.searchParams.set("code_challenge", input.codeChallenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  return url.toString();
+}
+
+export type TokenResponse = {
+  accessToken: string;
+  /** Seconds, exactly as Deriv reported them. */
+  expiresIn: number | null;
+  tokenType: string;
+  scope: string | null;
+};
+
+/**
+ * Exchange an authorization code for an access token. Server-side only — the
+ * client secret and the verifier must never reach the browser.
+ */
+export async function exchangeCodeForToken(input: {
+  clientId: string;
+  clientSecret: string;
+  code: string;
+  redirectUri: string;
+  codeVerifier: string;
+}): Promise<TokenResponse> {
+  const body = new URLSearchParams({
+    grant_type: "authorization_code",
+    client_id: input.clientId,
+    client_secret: input.clientSecret,
+    code: input.code,
+    redirect_uri: input.redirectUri,
+    code_verifier: input.codeVerifier,
+  });
+
+  let response: Response;
+  try {
+    response = await fetch(TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: body.toString(),
+      cache: "no-store",
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "token endpoint unreachable";
+    throw new Error(`Could not reach Deriv's token endpoint (${message})`);
+  }
+
+  const text = await response.text();
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    payload = {};
+  }
+
+  if (!response.ok) {
+    // OAuth error bodies are { error, error_description }.
+    const code = typeof payload.error === "string" ? payload.error : "";
+    const description =
+      typeof payload.error_description === "string" ? payload.error_description : text.slice(0, 200);
+    const hint =
+      code === "invalid_grant"
+        ? "The authorisation code was already used or expired (codes are single-use). Start the sign-in again."
+        : code === "invalid_client"
+          ? "The client id or client secret is wrong — check them in your Deriv registered app."
+          : code === "invalid_request"
+            ? "Deriv rejected the token request — the redirect_uri must match the registered one exactly."
+            : "";
+    throw new Error(`Deriv refused the token exchange (${response.status}${code ? ` ${code}` : ""}): ${description}. ${hint}`.trim());
+  }
+
+  const accessToken = typeof payload.access_token === "string" ? payload.access_token : "";
+  if (!accessToken) throw new Error("Deriv returned no access token");
+
+  const expiresRaw = payload.expires_in;
+  const expiresIn =
+    typeof expiresRaw === "number" ? expiresRaw : typeof expiresRaw === "string" ? Number(expiresRaw) : NaN;
+
+  return {
+    accessToken,
+    expiresIn: Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : null,
+    tokenType: typeof payload.token_type === "string" ? payload.token_type : "Bearer",
+    scope: typeof payload.scope === "string" ? payload.scope : null,
+  };
+}
+
+/** Expiry instant from a token response, or null when Deriv did not say. */
+export function expiresAt(expiresIn: number | null): Date | null {
+  return expiresIn ? new Date(Date.now() + expiresIn * 1000) : null;
+}
+
+/**
+ * The redirect URI for this deployment. Derived from the request when possible
+ * so preview and production both work, but `DERIV_REDIRECT_URI` wins — Deriv
+ * requires an exact match with the value registered on the app.
+ */
+export function resolveRedirectUri(requestUrl: string): string {
+  const configured = process.env.DERIV_REDIRECT_URI?.trim();
+  if (configured) return configured;
+  const url = new URL(requestUrl);
+  // Honour the proxy's forwarded host so the callback matches what the browser saw.
+  const proto = url.protocol.replace(":", "");
+  return `${proto}://${url.host}/api/deriv/oauth/callback`;
+}

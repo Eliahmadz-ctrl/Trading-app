@@ -2,9 +2,12 @@ import { NextResponse } from "next/server";
 import {
   armLive,
   connectAccount,
+  connectOAuthAccount,
+  disconnectOAuth,
   ensureRuntime,
   getFeedHealth,
   getState,
+  oauthStatus,
   removeAccount,
   resetSession,
   runCycle,
@@ -80,6 +83,22 @@ export async function POST(request: Request) {
         message = `${account.isVirtual ? "Demo" : "Real"} account ${account.loginId} connected`;
         break;
       }
+      case "connect_oauth": {
+        // Primary path: no credential is pasted, the grant is already stored.
+        const account = await connectOAuthAccount(body.label);
+        message = `${account.isVirtual ? "Demo" : "Real"} account ${account.loginId} connected via OAuth`;
+        break;
+      }
+      case "oauth_status": {
+        const status = await oauthStatus();
+        message = status.status === "ready" ? "Deriv authorisation is active" : (status.message ?? "Not authorised");
+        return NextResponse.json({ ok: true, message, oauth: status, state: await getState() });
+      }
+      case "disconnect_oauth": {
+        const removed = await disconnectOAuth();
+        message = `Deriv authorisation removed${removed ? ` · ${removed} account(s) disconnected` : ""}`;
+        break;
+      }
       case "disconnect": {
         if (!body.accountId) throw new Error("Missing account id");
         await removeAccount(body.accountId);
@@ -106,7 +125,8 @@ export async function POST(request: Request) {
         throw new Error(`Unknown action: ${action}`);
     }
     const state = await getState();
-    return NextResponse.json({ ok: true, message, state });
+    const oauth = await oauthStatus().catch(() => null);
+    return NextResponse.json({ ok: true, message, state, oauth });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Action failed";
     try {

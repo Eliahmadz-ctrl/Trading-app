@@ -35,7 +35,18 @@ export const accounts = pgTable("accounts", {
    * OTP socket) or "legacy" (ws.derivws.com v3, `{ authorize }`). Tokens from
    * app.deriv.com only work with legacy, so every call is routed by this.
    */
-  api: text("api").notNull().default("legacy"),
+  api: text("api").notNull().default("v1"),
+  /**
+   * The app id this token was created for. A PAT is bound to the application it
+   * was issued under, so the `Deriv-App-ID` header must match it — not just
+   * whatever the deployment happens to be configured with. NULL means "use the
+   * deployment default".
+   */
+  appId: text("app_id"),
+  /** "oauth" | "pat" | "legacy" — decides whether the app-id header is sent. */
+  tokenKind: text("token_kind").notNull().default("pat"),
+  /** OAuth access tokens expire; null for PATs and legacy tokens. */
+  tokenExpiresAt: timestamp("token_expires_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -148,3 +159,49 @@ export type Signal = typeof signals.$inferSelect;
 export type Trade = typeof trades.$inferSelect;
 export type EventRow = typeof events.$inferSelect;
 export type Runtime = typeof runtime.$inferSelect;
+
+/**
+ * Registered Deriv OAuth2 applications. The client secret is stored encrypted
+ * and never leaves the server; the operator enters it in the terminal instead
+ * of putting it in a deployment env var or a chat message.
+ */
+export const derivApps = pgTable("deriv_apps", {
+  id: serial("id").primaryKey(),
+  /** OAuth2 client_id — identical to the `Deriv-App-ID` header value. */
+  clientId: text("client_id").notNull(),
+  clientSecret: text("client_secret").notNull(),
+  redirectUri: text("redirect_uri").notNull(),
+  /** Space-separated scopes requested at authorisation time. */
+  scopes: text("scopes").notNull().default("trade"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * One in-flight authorisation request. Holds the PKCE verifier between the
+ * redirect out and the callback, keyed by the `state` value, single use.
+ */
+export const oauthFlows = pgTable("oauth_flows", {
+  id: serial("id").primaryKey(),
+  state: text("state").notNull(),
+  /** PKCE code_verifier, encrypted at rest. */
+  codeVerifier: text("code_verifier").notNull(),
+  clientId: text("client_id").notNull(),
+  redirectUri: text("redirect_uri").notNull(),
+  scopes: text("scopes").notNull().default("trade"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
+});
+
+/** Issued access tokens. There is no refresh token — expiry means re-auth. */
+export const oauthTokens = pgTable("oauth_tokens", {
+  id: serial("id").primaryKey(),
+  clientId: text("client_id").notNull(),
+  /** Access token, encrypted at rest. */
+  accessToken: text("access_token").notNull(),
+  scope: text("scope"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+});

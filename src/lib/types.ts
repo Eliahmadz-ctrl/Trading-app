@@ -136,3 +136,14 @@ export type BacktestResult = {
   duration: number;
   minConfidence: number;
 };
+
+/** OAuth 2.0 authorisation state, safe to expose to the browser. */
+export type OAuthStatusDTO = {
+  configured: boolean;
+  clientId: string | null;
+  redirectUri: string | null;
+  scopes: string | null;
+  status: "ready" | "missing" | "expired";
+  expiresAt: string | null;
+  message: string | null;
+};

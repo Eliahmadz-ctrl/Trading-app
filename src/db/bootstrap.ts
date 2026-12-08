@@ -129,7 +129,42 @@ const STATEMENTS = [
   // v1 options API stores an explicit account id + its display alias.
   sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS login_id_alias text`,
   // which Deriv API (v1 | legacy) accepted the token — drives call routing
-  sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS api text NOT NULL DEFAULT 'legacy'`,
+  sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS api text NOT NULL DEFAULT 'v1'`,
+  // a PAT is bound to one app id; store the one that accepted it
+  sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS app_id text`,
+  sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS token_kind text NOT NULL DEFAULT 'pat'`,
+  sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS token_expires_at timestamptz`,
+  // ---- OAuth 2.0 (PKCE) ------------------------------------------------
+  sql`CREATE TABLE IF NOT EXISTS deriv_apps (
+    id serial PRIMARY KEY,
+    client_id text NOT NULL,
+    client_secret text NOT NULL,
+    redirect_uri text NOT NULL,
+    scopes text NOT NULL DEFAULT 'trade',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  sql`CREATE TABLE IF NOT EXISTS oauth_flows (
+    id serial PRIMARY KEY,
+    state text NOT NULL,
+    code_verifier text NOT NULL,
+    client_id text NOT NULL,
+    redirect_uri text NOT NULL,
+    scopes text NOT NULL DEFAULT 'trade',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    used_at timestamptz
+  )`,
+  sql`CREATE UNIQUE INDEX IF NOT EXISTS oauth_flows_state_idx ON oauth_flows (state)`,
+  sql`CREATE TABLE IF NOT EXISTS oauth_tokens (
+    id serial PRIMARY KEY,
+    client_id text NOT NULL,
+    access_token text NOT NULL,
+    scope text,
+    expires_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    last_used_at timestamptz,
+    revoked_at timestamptz
+  )`,
 ];
 
 /** DDL statements, exposed so non-Postgres drivers (PGlite) can replay them. */

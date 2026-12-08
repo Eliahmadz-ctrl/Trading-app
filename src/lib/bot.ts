@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { ensureSchema } from "@/db/bootstrap";
-import { accounts, botConfig, events, runtime, signals, trades } from "@/db/schema";
+import { accounts, botConfig, events, oauthTokens, runtime, signals, trades } from "@/db/schema";
 import type { Account, BotConfig, Runtime, Signal, Trade } from "@/db/schema";
 import {
   analyzeTicks,
@@ -28,6 +28,8 @@ import {
 } from "@/lib/deriv-legacy";
 import { DerivError, explainDerivFailure, derivAppId } from "@/lib/deriv-auth";
 import { resolveDerivAccounts } from "@/lib/deriv-accounts";
+import { currentOAuthToken, resolveOAuthAccounts, revokeOAuthGrant } from "@/lib/deriv-oauth-accounts";
+import { derivApps } from "@/db/schema";
 import type {
   AccountDTO,
   BacktestResult,
@@ -303,7 +305,7 @@ async function settleDerivTrades(
       const contract =
         account.api === "legacy"
           ? await legacyContract(token, trade.contractId)
-          : await fetchDerivContract(token, account.loginId, trade.contractId);
+          : await fetchDerivContract(token, account.loginId, trade.contractId, account.appId);
       if (!contract.isSold) {
         if (contract.currentSpot) {
           await db.update(trades).set({ exitSpot: contract.currentSpot }).where(eq(trades.id, trade.id));
@@ -643,6 +645,7 @@ async function executeCycle(trigger: "auto" | "manual" | "poll"): Promise<CycleR
             : await placeDerivTrade({
                 token,
                 accountId: activeAccount.loginId,
+                appId: activeAccount.appId,
                 symbol: config.symbol,
                 side: analysis.actionSide,
                 stake: gate.stake,
@@ -731,7 +734,7 @@ async function executeCycle(trigger: "auto" | "manual" | "poll"): Promise<CycleR
       const balance =
         activeAccount.api === "legacy"
           ? await legacyBalance(accountToken)
-          : await fetchDerivBalance(accountToken, activeAccount.loginId);
+          : await fetchDerivBalance(accountToken, activeAccount.loginId, activeAccount.appId);
       if (balance !== null && Number.isFinite(balance)) {
         await db.update(accounts).set({ balance, lastSyncAt: new Date(), status: "connected", lastError: null }).where(eq(accounts.id, activeAccount.id));
       }
@@ -909,35 +912,45 @@ export function ensureRuntime() {
 /* Accounts                                                           */
 /* ------------------------------------------------------------------ */
 
-export async function connectAccount(rawToken: string, label?: string): Promise<Account> {
-  const token = rawToken.trim();
-  if (token.length < 10) throw new Error("That does not look like a Deriv API token.");
-
-  // v1: one token can reach several options accounts (demo *and* real). The
-  // engine trades one at a time, so resolve and prefer a demo account; a
-  // real account is only stored when no demo exists, and live trading stays
-  // disarmed until the operator explicitly arms it.
-  const set = await resolveDerivAccounts(token);
-  if (!set.demo && !set.real) throw new Error("Deriv returned no Options Trading account for this token.");
-  const chosen = set.demo ?? set.real!;
-  const isVirtual = chosen.accountType === "demo";
-  const accountType = isVirtual ? "demo" : "live";
-
-  const existing = (await db.select().from(accounts).where(eq(accounts.loginId, chosen.accountId)).limit(1))[0];
+/**
+ * Shared tail for both auth paths: persist the account, make it active, log it.
+ * Kept in one place so OAuth and PAT connections cannot drift apart in their
+ * risk behaviour (demo preferred, live never auto-armed).
+ */
+async function upsertAccount(input: {
+  accountId: string;
+  alias: string | null;
+  token: string;
+  isVirtual: boolean;
+  currency: string;
+  balance: number;
+  api: "v1" | "legacy";
+  appId: string | null;
+  tokenKind: "oauth" | "pat" | "legacy";
+  tokenExpiresAt: Date | null;
+  label?: string;
+  source: string;
+}): Promise<Account> {
+  const accountType = input.isVirtual ? "demo" : "live";
+  const existing = (await db.select().from(accounts).where(eq(accounts.loginId, input.accountId)).limit(1))[0];
   const values = {
-    label: label?.trim() || `${isVirtual ? "Demo" : "Real"} · ${chosen.accountId}`,
-    loginId: chosen.accountId,
-    loginIdAlias: chosen.alias ?? null,
-    token: encryptToken(token),
+    label: input.label?.trim() || `${input.isVirtual ? "Demo" : "Real"} · ${input.accountId}`,
+    loginId: input.accountId,
+    loginIdAlias: input.alias,
+    token: encryptToken(input.token),
     accountType,
-    currency: chosen.currency,
-    balance: chosen.balance,
-    isVirtual,
+    currency: input.currency,
+    balance: input.balance,
+    isVirtual: input.isVirtual,
     status: "connected",
     lastError: null,
     lastSyncAt: new Date(),
-    // Remember which API accepted the token so every later call routes correctly.
-    api: set.api,
+    // Remember which API accepted the token, and the app id it was accepted
+    // under, so every later call routes correctly.
+    api: input.api,
+    appId: input.appId,
+    tokenKind: input.tokenKind,
+    tokenExpiresAt: input.tokenExpiresAt,
   };
   let row: Account;
   if (existing) {
@@ -948,15 +961,97 @@ export async function connectAccount(rawToken: string, label?: string): Promise<
   const { config } = await ensureRows();
   await db
     .update(botConfig)
-    .set({ activeAccountId: row.id, liveArmed: isVirtual ? config.liveArmed : false, updatedAt: new Date() })
+    .set({ activeAccountId: row.id, liveArmed: input.isVirtual ? config.liveArmed : false, updatedAt: new Date() })
     .where(eq(botConfig.id, 1));
-  await logEvent("success", `${isVirtual ? "Demo" : "Real"} account ${chosen.accountId} connected (${maskToken(token)})`, {
-    api: set.api === "v1" ? "Options API v1" : "Legacy WebSocket API",
+  await logEvent(
+    "success",
+    `${input.isVirtual ? "Demo" : "Real"} account ${input.accountId} connected via ${input.source} (${maskToken(input.token)})`,
+    { currency: input.currency, balance: input.balance, api: input.api },
+  );
+  return row;
+}
+
+/**
+ * Connect the account behind the current Deriv OAuth authorisation.
+ *
+ * This is the primary path: no token is pasted and no app-id header is needed,
+ * because the access token identifies the application. A demo account is
+ * preferred; live trading still stays disarmed until the operator arms it.
+ */
+export async function connectOAuthAccount(label?: string): Promise<Account> {
+  const resolved = await resolveOAuthAccounts();
+  const chosen = resolved.demo ?? resolved.real;
+  if (!chosen) throw new Error("Deriv returned no Options Trading account for this authorisation.");
+  const [tokenRow] = await db.select().from(oauthTokens).where(eq(oauthTokens.id, resolved.tokenId)).limit(1);
+  await db.update(oauthTokens).set({ lastUsedAt: new Date() }).where(eq(oauthTokens.id, resolved.tokenId));
+
+  return upsertAccount({
+    accountId: chosen.accountId,
+    alias: chosen.alias ?? null,
+    token: resolved.accessToken,
+    isVirtual: chosen.accountType === "demo",
     currency: chosen.currency,
     balance: chosen.balance,
-    available: set.available.length,
+    api: "v1",
+    appId: null,
+    tokenKind: "oauth",
+    tokenExpiresAt: tokenRow?.expiresAt ?? null,
+    label,
+    source: "OAuth 2.0",
   });
-  return row;
+}
+
+/**
+ * Connect a pasted Personal Access Token. Still supported — Deriv documents PAT
+ * as a first-class auth method — but OAuth is preferred because the credential
+ * expires and never has to be copied by hand.
+ */
+export async function connectAccount(rawToken: string, label?: string): Promise<Account> {
+  const token = rawToken.trim();
+  if (token.length < 10) throw new Error("That does not look like a Deriv API token.");
+
+  const set = await resolveDerivAccounts(token);
+  if (!set.demo && !set.real) throw new Error("Deriv returned no Options Trading account for this token.");
+  const chosen = set.demo ?? set.real!;
+
+  return upsertAccount({
+    accountId: chosen.accountId,
+    alias: chosen.alias ?? null,
+    token,
+    isVirtual: chosen.accountType === "demo",
+    currency: chosen.currency,
+    balance: chosen.balance,
+    api: set.api,
+    appId: set.appId,
+    tokenKind: set.api === "legacy" ? "legacy" : "pat",
+    tokenExpiresAt: null,
+    label,
+    source: set.api === "v1" ? "Options API v1 (PAT)" : "legacy WebSocket API",
+  });
+}
+
+/** OAuth connection status for the console, safe to expose. */
+export async function oauthStatus() {
+  const state = await currentOAuthToken();
+  const [app] = await db.select().from(derivApps).orderBy(derivApps.id).limit(1);
+  return {
+    configured: Boolean(app),
+    clientId: app?.clientId ?? null,
+    redirectUri: app?.redirectUri ?? null,
+    scopes: app?.scopes ?? null,
+    status: state.status,
+    expiresAt: state.status === "ready" ? state.expiresAt?.toISOString() ?? null : null,
+    message: state.status === "ready" ? null : state.message,
+  };
+}
+
+/** Disconnect the OAuth grant and any accounts that were using it. */
+export async function disconnectOAuth(): Promise<number> {
+  await revokeOAuthGrant();
+  const rows = await db.select().from(accounts).where(eq(accounts.tokenKind, "oauth"));
+  for (const row of rows) await removeAccount(row.id);
+  await logEvent("warning", `Deriv OAuth authorisation removed${rows.length ? ` · ${rows.length} account(s) disconnected` : ""}`);
+  return rows.length;
 }
 
 export async function selectAccount(id: number) {
