@@ -7,16 +7,7 @@ import { withDeadline } from "@/lib/deadline";
 import type { BotState } from "@/lib/types";
 import { MARKETS } from "@/lib/analysis";
 
-/**
- * Rendered once at build time and served as a static asset.
- *
- * The landing page used to await the database on every request, which meant the
- * first byte waited on a cold PGlite boot and the tab could sit on a spinner
- * indefinitely. Every value below already had a null-safe fallback, so the page
- * is served from the CDN in milliseconds and the live numbers come from the
- * client (LiveTape opens its own Deriv socket, the console polls /api/bot).
- */
-export const dynamic = "force-static";
+export const dynamic = "force-dynamic";
 
 const FACTORS = [
   {
@@ -98,11 +89,18 @@ function safeNumber(value: number, digits = 1): string {
   return Number.isFinite(value) ? value.toFixed(digits) : "0.0";
 }
 
-export default function HomePage() {
-  // Build-time render: no database on the critical path. The page is static HTML
-  // plus client components, so it cannot be held hostage by a slow backend.
-  // Server-side engine boot still happens on /dashboard and the API routes.
-  const state = null as BotState | null;
+export default async function HomePage() {
+  // Opening any public page keeps the Deriv socket and the engine alive.
+  ensureRuntime();
+  // Never let a slow cold database hold the HTML hostage: after this many ms the
+  // shell renders with a pending state and the client fetches real data. An
+  // endless spinner is the worst possible failure for a landing page.
+  let state: BotState | null = null;
+  try {
+    state = await withDeadline(getState(), 2_500);
+  } catch {
+    state = null;
+  }
   const signal = sampleSignal(state);
   const stats = state?.stats;
   const analysis = state?.analysis ?? null;
