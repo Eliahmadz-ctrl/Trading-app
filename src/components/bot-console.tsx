@@ -881,9 +881,9 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
                 <a href="https://app.deriv.com/account/api-token" target="_blank" rel="noreferrer" className="text-lime hover:underline">
                   app.deriv.com/account/api-token
                 </a>{" "}
-                with <span className="text-slate-300">Read</span> + <span className="text-slate-300">Trade</span>. Deriv issues tokens per
-                login, and one token can expose several accounts — Pulsebot lists them and connects a demo account when you have one.
-                Tokens are AES-encrypted at rest and never returned to the browser.
+                with <span className="text-slate-300">Read</span> + <span className="text-slate-300">Trade</span>. A token from that page
+                authorises one account, so add your demo and real tokens separately. Press <span className="text-slate-300">Test</span> first to
+                see exactly what Deriv says about it. Tokens are AES-encrypted at rest and never returned to the browser.
               </p>
             </div>
           </div>
