@@ -241,11 +241,11 @@ export type DerivContractState = {
 };
 
 /** Any trade-capable call needs an OTP URL scoped to the account. */
-async function tradingSocket(token: string, accountId: string): Promise<DerivSocket> {
+async function tradingSocket(token: string, accountId: string, appId?: string | null): Promise<DerivSocket> {
   // Keep Deriv's own message and status: callers explain the failure from it,
   // and a rewritten "rejected the token" hides whether it was the token, the
   // app id or the OTP endpoint that refused.
-  const url = await requestDerivOtp(token, accountId);
+  const url = await requestDerivOtp(token, accountId, appId);
   return DerivSocket.connect(url);
 }
 
@@ -267,6 +267,8 @@ export type DerivTradeResult = {
 export async function placeDerivTrade(input: {
   token: string;
   accountId: string;
+  /** The app id this token was issued under (a PAT is bound to one app). */
+  appId?: string | null;
   symbol: string;
   side: "RISE" | "FALL";
   stake: number;
@@ -274,7 +276,7 @@ export async function placeDerivTrade(input: {
   durationUnit: string;
   currency?: string;
 }): Promise<DerivTradeResult> {
-  const socket = await tradingSocket(input.token, input.accountId);
+  const socket = await tradingSocket(input.token, input.accountId, input.appId);
   try {
     const proposalResponse = await socket.request({
       proposal: 1,
@@ -337,8 +339,9 @@ export async function fetchDerivContract(
   token: string,
   accountId: string,
   contractId: string,
+  appId?: string | null,
 ): Promise<DerivContractState> {
-  const socket = await tradingSocket(token, accountId);
+  const socket = await tradingSocket(token, accountId, appId);
   try {
     const response = await socket.request({
       proposal_open_contract: 1,
@@ -375,9 +378,13 @@ export async function fetchDerivContract(
  * scoped socket is the reliable way to read the *specific* account's money, so
  * this uses the OTP session for the account the token belongs to.
  */
-export async function fetchDerivBalance(token: string, accountId: string): Promise<number | null> {
+export async function fetchDerivBalance(
+  token: string,
+  accountId: string,
+  appId?: string | null,
+): Promise<number | null> {
   try {
-    const socket = await tradingSocket(token, accountId);
+    const socket = await tradingSocket(token, accountId, appId);
     try {
       const response = await socket.request({ balance: 1 });
       const balance = response.balance as AnyMessage | number | undefined;

@@ -67,11 +67,13 @@ function readErrorMessage(payload: Json, status: number): { message: string; cod
 
 async function call<T = Json>(
   path: string,
-  init: { method?: "GET" | "POST"; token: string; body?: unknown } = { token: "" },
+  init: { method?: "GET" | "POST"; token: string; body?: unknown; appId?: string | null } = { token: "" },
 ): Promise<T> {
   if (!init.token) throw new DerivRestError("A Deriv API token is required", 401, "missing_token");
 
-  const appId = derivAppId();
+  // A token is bound to the app it was issued under: prefer the account's own
+  // app id, fall back to the deployment default.
+  const appId = init.appId?.trim() || derivAppId();
   if (!appId) throw new DerivError(DERIV_APP_ID_ERROR, "app_id_missing", 0);
 
   const headers: Record<string, string> = {
@@ -129,8 +131,8 @@ export type DerivAccountRow = {
  * GET /trading/v1/options/accounts — every options account the token can reach.
  * One token may expose several accounts; the id is needed for OTP issuance.
  */
-export async function listDerivAccounts(token: string): Promise<DerivAccountRow[]> {
-  const payload = await call<{ data?: unknown }>("/trading/v1/options/accounts", { token });
+export async function listDerivAccounts(token: string, appId?: string | null): Promise<DerivAccountRow[]> {
+  const payload = await call<{ data?: unknown }>("/trading/v1/options/accounts", { token, appId });
   const rows = Array.isArray(payload.data) ? payload.data : [];
   return rows
     .map((row) => {
@@ -153,10 +155,10 @@ export async function listDerivAccounts(token: string): Promise<DerivAccountRow[
  * POST /trading/v1/options/accounts/{accountId}/otp
  * Returns the authenticated WebSocket URL (demo or real is encoded in the URL).
  */
-export async function requestDerivOtp(token: string, accountId: string): Promise<string> {
+export async function requestDerivOtp(token: string, accountId: string, appId?: string | null): Promise<string> {
   const payload = await call<{ data?: { url?: string } }>(
     `/trading/v1/options/accounts/${encodeURIComponent(accountId)}/otp`,
-    { method: "POST", token },
+    { method: "POST", token, appId },
   );
   const url = payload.data?.url;
   // Production must be TLS. Loopback is allowed so a local test double can

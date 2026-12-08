@@ -77,6 +77,16 @@ export function explainDerivFailure(error: unknown, context: DerivFailureContext
   const status = error instanceof DerivError ? error.status : 0;
   const haystack = `${code} ${message}`.toLowerCase();
 
+  // A token minted for one app is rejected under another. Deriv phrases this a
+  // few ways; the fix is always the same and is not obvious from a 401.
+  if (/not created for app|created for (a )?different app|app(lication)? id.*(mismatch|invalid)|invalid.*app/.test(haystack)) {
+    return (
+      `This token was issued for a different app id, so Deriv refuses it under "${context.appId ?? "unset"}" — ${message}. ` +
+      "Find the app the token belongs to (the one registered at developers.deriv.com) and set DERIV_APP_ID to that id, " +
+      "or create a new token under this app."
+    );
+  }
+
   // Deriv names the exact missing header — never bury it behind "unauthorized".
   if (haystack.includes("deriv-app-id")) {
     return context.appId

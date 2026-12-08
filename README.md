@@ -6,7 +6,8 @@ A full-stack Next.js + PostgreSQL application that:
 2. Scores Rise/Fall setups with a six-filter confluence engine and **abstains** when the filters disagree.
 3. Publishes timestamped, shareable signal cards (`/signals`) with an auto-graded track record.
 4. Executes the same signals in **paper**, **demo (VRTC)** or **live** mode behind hard risk rails.
-5. Lets you connect both a demo and a live Deriv account with per-account API tokens.
+5. Connects your Deriv account with **OAuth 2.0 (PKCE)** — you approve on Deriv, no token is ever pasted or stored in
+   a browser. Personal access tokens remain available as a manual fallback.
 
 ## Risk reality
 
@@ -44,33 +45,70 @@ just point `DATABASE_URL` at it and skip `dev:db`.
 **Deploying?** See [DEPLOY.md](./DEPLOY.md) for Vercel, Render (blueprint included), Railway, Fly.io and Docker
 instructions, environment variables, the serverless cron setup and a post-deploy checklist.
 
-`DATABASE_URL` is read from `.env`. Optionally set `DERIV_APP_ID` (defaults to Deriv's public app id `1089`) and
-`APP_SECRET` (used to derive the AES-256-GCM key that encrypts stored API tokens — set it before storing real tokens).
+`DATABASE_URL` is read from `.env`. Set `APP_SECRET` (the AES-256-GCM key material that encrypts stored Deriv tokens
+and OAuth app secrets) before connecting anything real. `DERIV_REDIRECT_URI` pins the OAuth callback; when unset it is
+derived from the request origin. `DERIV_APP_ID` only matters for the PAT fallback.
 
 ## Connecting Deriv
 
-**Deriv issues two kinds of token, and they are not interchangeable.** The server probes both APIs with whatever
-you paste, records which one accepted it (`accounts.api`), and routes every later call through it:
+**OAuth 2.0 with PKCE is the default way to connect.** Deriv recommends it for web apps: the user approves the
+request on Deriv, the app receives a short-lived access token, and no credential is ever typed into a form or held
+by the browser.
 
-| Token | Created at | Authorises | API used |
-| --- | --- | --- | --- |
-| Legacy Personal Access Token | `app.deriv.com/account/api-token` | exactly **one** account | `wss://ws.derivws.com` (v3, `{ authorize }`, `symbol`) |
-| OAuth2 access token | `developers.deriv.com` (PKCE flow) | every account the app can see | `api.derivws.com` (v1, Bearer + OTP socket, `underlying_symbol`) |
+### Option 1 - Sign in with Deriv (recommended)
 
-1. Create a token with **Read + Trade** scope — the legacy page is fine and simplest.
-2. Paste it in **Terminal → Deriv accounts** and press **Test** to see exactly what Deriv says about it before
-   anything is stored (see the diagnostic endpoint below).
-3. Press **Connect**. The server resolves the account, picks a demo one when available, and stores the token
-   encrypted (AES-256-GCM). Tokens never reach the browser.
+1. Register an app at `developers.deriv.com` and set its redirect URI to
+   `https://<your-host>/api/deriv/oauth/callback` (or whatever `DERIV_REDIRECT_URI` says).
+2. Open `/dashboard`, expand **Sign in with Deriv**, and enter the client id + secret **once**. The secret is
+   encrypted at rest; the browser never handles it again.
+3. Approve on Deriv. You land back on the dashboard with the account linked and usable immediately.
+4. **Demo accounts are preferred**; a live account is linked but never auto-armed.
 
-`DERIV_APP_ID` is required for the v1 REST path (Deriv rejects a Bearer PAT without the `Deriv-App-ID` header). If
-it is unset, the console says so instead of sending a bogus id, and legacy tokens keep working over the socket API.
+How the flow is kept safe:
 
-`POST /api/deriv/diagnose` with `{ "token": "…" }` probes both APIs and reports each verdict separately — the
+| Concern | How it is handled |
+| --- | --- |
+| PKCE | 43-character verifier + `S256` challenge, generated per attempt |
+| CSRF / replay | random `state`, single-use, 15-minute TTL, consumed before the code is exchanged |
+| Token custody | exchanged server-side, stored AES-256-GCM encrypted in `oauth_tokens`, never in a URL or the browser |
+| Expiry | Deriv issues **no refresh token**. The panel shows the expiry time, and an expired grant yields a plain "sign in again" message - never a silent failure or a pretend connection |
+| Revocation | **Disconnect** revokes the grant on our side; revoke the app on Deriv to invalidate the token itself |
+
+`GET /api/deriv/oauth/start` and `GET /api/deriv/oauth/callback` implement it. The callback stores the token and
+redirects to `/dashboard?oauth=connected|error` - never with a token in the query string.
+
+`{"action":"oauth_status"}` (via `POST /api/bot`) reports `configured`, `status` (`ready` / `missing` / `expired`),
+`expiresAt` and the registered redirect URI. Every `POST /api/bot` response carries the same block, so the UI never
+has to guess.
+
+### Option 2 - Personal Access Token (fallback)
+
+Lives under **Terminal -> Deriv accounts -> or use a token instead**. It stays useful for headless hosts and for
+users whose Deriv plan cannot grant OAuth.
+
+A PAT is bound to the app it was created under: `Authorization: Bearer <token>` **plus** `Deriv-App-ID` must match,
+or Deriv answers `401 "Deriv-App-ID header is required for PAT tokens"` / `"Token was not created for app ..."`.
+The server therefore tries the configured app id and then Deriv's public id (`1089`), records which one accepted the
+token on the account, and reuses it. OAuth tokens need no app-id header at all.
+
+1. Create a token with **Read + Trade** scope at `app.deriv.com/account/api-token`.
+2. Paste it in **Terminal -> Deriv accounts** and press **Test** to see exactly what Deriv says before anything is
+   stored.
+3. Press **Connect**. The account is resolved, a demo one is preferred, and the token is stored encrypted
+   (AES-256-GCM). Tokens never reach the browser.
+
+`DERIV_APP_ID` supplies the default app id. It is never fabricated: if it is unset the app says so instead of
+sending a placeholder.
+
+`POST /api/deriv/diagnose` with `{ "token": "..." }` probes both APIs and reports each verdict separately - the
 fastest way to tell a revoked token from a missing app id from missing scope. The token is used in memory only and
 is never echoed back.
-3. Pick the engine mode (`paper` / `demo` / `live`) and press start. Funded modes require a matching account
-   type; live also requires typing `LIVE` into the interlock.
+
+Both models use the current API (`api.derivws.com`), with trading on the OTP-issued socket. A legacy WebSocket path
+(`ws.derivws.com`, `{ authorize }`) is kept as a fallback for older tokens.
+
+Once an account is linked: pick the engine mode (`paper` / `demo` / `live`) and press start. Funded modes require a
+matching account type; live also requires typing `LIVE` into the interlock.
 
 Trading calls (all v1, on an OTP-issued socket): `ticks`, `ticks_history`, `proposal`, `buy` (by proposal id,
 never twice), `proposal_open_contract`, `balance`. The socket URL comes from
@@ -204,6 +242,19 @@ DERIV_API_BASE=http://127.0.0.1:4012 \
 ```
 
 Both print `OK — …` on success. The double fabricates prices, so it is for verification only.
+
+`scripts/mock-deriv-oauth.mjs` doubles Deriv's OAuth server (authorize + token + accounts) so the **whole PKCE flow**
+runs end to end without a real client. It checks the `S256` challenge and refuses a reused code:
+
+```bash
+node scripts/mock-deriv-oauth.mjs                    # http://127.0.0.1:4013
+# app env: DERIV_OAUTH_AUTHORIZE_URL / DERIV_OAUTH_TOKEN_URL / DERIV_API_BASE -> :4013
+#          DERIV_REDIRECT_URI=http://127.0.0.1:3000/api/deriv/oauth/callback
+open http://127.0.0.1:3000/api/deriv/oauth/start?clientId=test-app\&clientSecret=test-secret
+```
+
+Approve at the mock consent screen, you return to `/dashboard?oauth=connected`, and `{"action":"connect_oauth"}`
+links the demo account. Like the other doubles it is only for verification.
 
 ## Notes on the engine runner
 

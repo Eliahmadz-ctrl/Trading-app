@@ -224,6 +224,8 @@ wss.on("connection", (socket) => {
 
 /* ---- REST half: account discovery, OTP, health ------------------------ */
 const MOCK_V1_TOKEN = process.env.MOCK_V1_TOKEN ?? "ory_at_mock_access_token";
+/** token → the only Deriv-App-ID it is valid under (PAT binding). */
+const PAT_APP_BINDING = { "pat-for-other-app-0001": "9999" };
 const ACCOUNTS = [
   { account_id: "VRTC900011", balance: 10000, currency: "USD", group: "row", status: "active", account_type: "demo", display_name: "Demo USD" },
   { account_id: "CR900022", balance: 42.5, currency: "USD", group: "row", status: "active", account_type: "real", display_name: "Real USD" },
@@ -251,9 +253,21 @@ createServer((req, res) => {
   if (!bearer) {
     return json(401, { errors: [{ status: 401, code: "Unauthorized", message: "Missing Authorization header" }] });
   }
-  if (bearer !== MOCK_V1_TOKEN) {
-    // Legacy tokens are not valid Bearer credentials — this is the case the
-    // router has to survive.
+  // A PAT is bound to the app it was created for: same token, different app id
+  // = rejected. This mirrors the real failure that produced the 401.
+  const expectedAppId = PAT_APP_BINDING[bearer];
+  if (expectedAppId && String(appId) !== String(expectedAppId)) {
+    return json(401, {
+      errors: [{
+        status: 401,
+        code: "InvalidToken",
+        message: `Token was not created for app ${appId}`,
+      }],
+    });
+  }
+  if (bearer !== MOCK_V1_TOKEN && !expectedAppId) {
+    // Legacy tokens are not valid Bearer credentials — the case the router
+    // has to survive.
     return json(401, { errors: [{ status: 401, code: "InvalidToken", message: "Invalid token" }] });
   }
 

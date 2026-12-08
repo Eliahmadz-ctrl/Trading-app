@@ -30,7 +30,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, error: "Body must be JSON" }, { status: 400 });
   }
 
-  const token = typeof (body as { token?: unknown }).token === "string" ? (body as { token: string }).token.trim() : "";
+  const payload = body as { token?: unknown; appId?: unknown };
+  const token = typeof payload.token === "string" ? payload.token.trim() : "";
+  // Optional: try an app id the operator supplies, without a redeploy.
+  const requestedAppId = typeof payload.appId === "string" ? payload.appId.trim() : "";
   if (token.length < 10) {
     return NextResponse.json({ ok: false, error: "Paste the full API token first." }, { status: 400 });
   }
@@ -53,22 +56,34 @@ export async function POST(request: Request) {
       detail: DERIV_APP_ID_ERROR,
     });
   } else {
-    try {
-      const rows = await listDerivAccounts(token);
-      checks.push({
-        api: "v1",
-        label: "Options API v1 (api.derivws.com)",
-        ok: true,
-        detail: `Accepted. ${rows.length} options account${rows.length === 1 ? "" : "s"} reachable.`,
-        accounts: rows.map((row) => `${row.accountId} (${row.accountType}, ${row.currency} ${row.balance})`),
-      });
-    } catch (error) {
-      checks.push({
-        api: "v1",
-        label: "Options API v1 (api.derivws.com)",
-        ok: false,
-        detail: explainDerivFailure(error, { transport: "rest", api: "v1", appId }),
-      });
+    // Try the deployment's app id, then Deriv's public one: a PAT is bound to
+    // the app it was created under, so the header has to match that app.
+    const candidates = Array.from(
+      new Set([requestedAppId, appId, "1089"].filter((value): value is string => Boolean(value))),
+    );
+    for (const candidate of candidates) {
+      try {
+        const rows = await listDerivAccounts(token, candidate);
+        checks.push({
+          api: "v1",
+          label: `Options API v1 · Deriv-App-ID ${candidate}${
+            candidate === requestedAppId ? " (yours)" : candidate === appId ? " (deployment)" : " (public)"
+          }`,
+          ok: true,
+          detail: `Accepted. ${rows.length} options account${rows.length === 1 ? "" : "s"} reachable.`,
+          accounts: rows.map((row) => `${row.accountId} (${row.accountType}, ${row.currency} ${row.balance})`),
+        });
+        break;
+      } catch (error) {
+        checks.push({
+          api: "v1",
+          label: `Options API v1 · Deriv-App-ID ${candidate}${
+            candidate === requestedAppId ? " (yours)" : candidate === appId ? " (deployment)" : " (public)"
+          }`,
+          ok: false,
+          detail: explainDerivFailure(error, { transport: "rest", api: "v1", appId: candidate }),
+        });
+      }
     }
   }
 
@@ -114,8 +129,8 @@ export async function POST(request: Request) {
     verdict,
     errorCodes: [...new Set(codes)],
     hint:
-      "Tokens created at app.deriv.com/account/api-token are legacy tokens: they authorise exactly one account and use the legacy WebSocket API. " +
-      "Only an OAuth2 access token (developers.deriv.com, PKCE flow) works with api.derivws.com.",
+      "A PAT is a Bearer credential (with Deriv-App-ID) or a legacy WebSocket token — both are supported here. A PAT is bound to the app " +
+      "it was created under, so a token made for one app id is rejected under another: that 401 usually means the app id, not the token.",
   });
 }
 

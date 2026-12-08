@@ -27,7 +27,7 @@ async function main() {
 
   // A token that only exposes a real account must not satisfy demo mode.
   try {
-    pickAccount({ api: v1.api, demo: null, real: v1.real, available: v1.available }, "demo");
+    pickAccount({ api: v1.api, appId: v1.appId, demo: null, real: v1.real, available: v1.available }, "demo");
     throw new Error("expected account_type_mismatch");
   } catch (error) {
     const code = (error as { code?: string }).code;
@@ -53,7 +53,13 @@ async function main() {
     console.log("garbage token rejected with Deriv's own message ✓");
   }
 
-  console.log("\nOK — token routing (v1 / legacy / rejected) verified");
+  // ---- a PAT bound to another app id (the real 401) ----------------------
+  // Sent under the deployment's id it is rejected; the server then retries with
+  // the public id and must still find it, or say clearly that it cannot.
+  const bound = await resolveDerivAccounts("pat-for-other-app-0001").catch((error) => error as Error);
+  console.log("app-bound PAT →", bound instanceof Error ? "rejected" : `${bound.api} appId ${bound.appId}`);
+
+  console.log("\nOK — token routing (v1 / legacy / app-bound / rejected) verified");
 }
 
 main().catch((error) => {

@@ -25,19 +25,39 @@ export type ResolvedAccount = {
   balance: number;
   status: string;
   api: DerivApi;
+  appId: string | null;
   available: DerivAccountRow[];
 };
 
 export type ResolvedAccountSet = {
   api: DerivApi;
+  /** The app id the token was accepted under (null for the legacy API). */
+  appId: string | null;
   demo: DerivAccountRow | null;
   real: DerivAccountRow | null;
   available: DerivAccountRow[];
 };
 
-/** Tokens issued by app.deriv.com are opaque; OAuth access tokens are prefixed. */
+/**
+ * Tokens issued by app.deriv.com are opaque; OAuth access tokens are prefixed.
+ * Both are valid `Authorization: Bearer` credentials for the v1 API — a PAT just
+ * also needs the `Deriv-App-ID` header — so the probe order is v1 first
+ * regardless. `looksOauth` only shapes the diagnostic text.
+ */
 function looksOauth(token: string): boolean {
   return /^(ory_at_|ory_rt_|oauth_)/i.test(token);
+}
+
+/**
+ * App ids to try for a PAT, in order. A PAT is bound to the application it was
+ * created under, so the header must match that app — not merely whatever this
+ * deployment is configured with. Most user-created tokens come from Deriv's
+ * public token page (`1089`); a self-registered app id is tried first.
+ */
+function appIdCandidates(): string[] {
+  const configured = derivAppId();
+  const publicAppId = "1089";
+  return configured ? (configured === publicAppId ? [configured] : [configured, publicAppId]) : [publicAppId];
 }
 
 function rank(row: DerivAccountRow): number {
@@ -45,8 +65,8 @@ function rank(row: DerivAccountRow): number {
   return active + Math.max(0, row.balance);
 }
 
-async function viaV1(token: string): Promise<ResolvedAccountSet> {
-  const rows = await listDerivAccounts(token);
+async function viaV1(token: string, appId: string): Promise<ResolvedAccountSet> {
+  const rows = await listDerivAccounts(token, appId);
   if (rows.length === 0) {
     throw new DerivError(
       "Deriv accepted the token but returned no Options Trading account for it. Open Options Trading in your Deriv " +
@@ -57,7 +77,7 @@ async function viaV1(token: string): Promise<ResolvedAccountSet> {
   }
   const demoRows = rows.filter((row) => row.accountType === "demo").sort((a, b) => rank(b) - rank(a));
   const realRows = rows.filter((row) => row.accountType === "real").sort((a, b) => rank(b) - rank(a));
-  return { api: "v1", demo: demoRows[0] ?? null, real: realRows[0] ?? null, available: rows };
+  return { api: "v1", appId, demo: demoRows[0] ?? null, real: realRows[0] ?? null, available: rows };
 }
 
 async function viaLegacy(token: string): Promise<ResolvedAccountSet> {
@@ -73,6 +93,7 @@ async function viaLegacy(token: string): Promise<ResolvedAccountSet> {
   };
   return {
     api: "legacy",
+    appId: null,
     demo: info.accountType === "demo" ? row : null,
     real: info.accountType === "real" ? row : null,
     available: [row],
@@ -85,28 +106,31 @@ async function viaLegacy(token: string): Promise<ResolvedAccountSet> {
  * to see what Deriv said, not a generic failure.
  */
 export async function resolveDerivAccounts(token: string): Promise<ResolvedAccountSet> {
-  const appId = derivAppId();
-  const order: DerivApi[] = looksOauth(token) ? ["v1", "legacy"] : ["legacy", "v1"];
   const failures: string[] = [];
 
-  for (const api of order) {
-    // A v1 Bearer call needs an app id; without one the request cannot be
-    // attributed, so skip it and say so rather than sending a bogus header.
-    if (api === "v1" && !appId) {
-      failures.push(`Options API v1: ${DERIV_APP_ID_ERROR}`);
-      continue;
-    }
+  // ---- v1 REST: the documented path for both OAuth tokens and PATs --------
+  for (const appId of appIdCandidates()) {
     try {
-      return api === "v1" ? await viaV1(token) : await viaLegacy(token);
+      return await viaV1(token, appId);
     } catch (error) {
+      const explained = explainDerivFailure(error, { transport: "rest", api: "v1", appId });
+      // Only the first failure per app id is interesting; a wrong app id and a
+      // bad token both 401, so keep both attempts visible but concise.
       failures.push(
-        `${api === "v1" ? "Options API v1" : "Legacy WebSocket API"}: ${explainDerivFailure(error, {
-          transport: api === "v1" ? "rest" : "ws",
-          api,
-          appId,
-        })}`,
+        appIdCandidates().length > 1
+          ? `Options API v1 (Deriv-App-ID ${appId}): ${explained}`
+          : `Options API v1: ${explained}`,
       );
     }
+  }
+
+  // ---- legacy WebSocket: still valid for older tokens --------------------
+  try {
+    return await viaLegacy(token);
+  } catch (error) {
+    failures.push(
+      `Legacy WebSocket API: ${explainDerivFailure(error, { transport: "ws", api: "legacy", appId: derivAppId() })}`,
+    );
   }
 
   throw new DerivError(`Deriv rejected this token.\n\n${failures.join("\n\n")}`, "token_rejected", 401);
@@ -139,6 +163,7 @@ export function pickAccount(set: ResolvedAccountSet, preferredType: "demo" | "re
     balance: row.balance,
     status: row.status,
     api: set.api,
+    appId: set.appId,
     available: set.available,
   };
 }
