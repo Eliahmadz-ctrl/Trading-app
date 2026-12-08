@@ -26,7 +26,10 @@ export async function GET() {
   try {
     ensureRuntime();
     const state = await getState();
-    return NextResponse.json({ ok: true, state, feed: getFeedHealth() });
+    // The console polls this, so the sign-in pill has to be correct on load —
+    // not only after someone presses a button.
+    const oauth = await oauthStatus().catch(() => null);
+    return NextResponse.json({ ok: true, state, feed: getFeedHealth(), oauth });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not read bot state";
     return NextResponse.json({ ok: false, error: message }, { status: 500 });
