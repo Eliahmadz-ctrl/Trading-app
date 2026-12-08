@@ -1,0 +1,909 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { Analysis, Tick } from "@/lib/analysis";
+import { MARKETS } from "@/lib/analysis";
+import type { BacktestResult, BotState, ConfigDTO } from "@/lib/types";
+import { EquityCurve, Gauge, Meter, PriceChart } from "@/components/charts";
+import { SignalCard } from "@/components/signal-card";
+
+type MarketResponse = {
+  ok: boolean;
+  analysis?: Analysis;
+  source?: string;
+  feedError?: string | null;
+  ticks?: Tick[];
+  error?: string;
+};
+
+type Toast = { kind: "ok" | "err"; text: string } | null;
+
+const currency = (value: number | null | undefined, digits = 2) =>
+  `$${(value ?? 0).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+
+const spot = (value: number | null | undefined) => {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  return value.toLocaleString("en-US", { maximumFractionDigits: value < 10 ? 4 : 2 });
+};
+
+function statusPill(status: string) {
+  const map: Record<string, string> = {
+    won: "pill pill-rise",
+    lost: "pill pill-fall",
+    open: "pill pill-lime",
+    pending: "pill !text-amber-200 !border-amber-300/30 !bg-amber-300/10",
+    failed: "pill pill-fall",
+    void: "pill",
+  };
+  return map[status] ?? "pill";
+}
+
+export function BotConsole({ initialState }: { initialState: BotState }) {
+  const [state, setState] = useState<BotState>(initialState);
+  const [market, setMarket] = useState<Analysis | null>(initialState.analysis);
+  const [feedSource, setFeedSource] = useState<string>("deriv");
+  const [feedError, setFeedError] = useState<string | null>(null);
+  const [viewSymbol, setViewSymbol] = useState<string>(initialState.config.symbol);
+  const [tab, setTab] = useState<"signals" | "positions" | "activity" | "backtest">("signals");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [toast, setToast] = useState<Toast>(null);
+  const [form, setForm] = useState<Partial<ConfigDTO>>({});
+  const [startMode, setStartMode] = useState<"paper" | "demo" | "live">(initialState.runtime.engineMode === "paper" ? "paper" : "paper");
+  const [token, setToken] = useState("");
+  const [armText, setArmText] = useState("");
+  const [autoSaved, setAutoSaved] = useState<number | null>(null);
+  const [backtest, setBacktest] = useState<BacktestResult | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const response = await fetch("/api/bot", { cache: "no-store" });
+      const json = (await response.json()) as { ok: boolean; state?: BotState };
+      if (json.ok && json.state) setState(json.state);
+    } catch {
+      /* keep last good state */
+    }
+  }, []);
+
+  const loadMarket = useCallback(async (symbol: string) => {
+    try {
+      const response = await fetch(`/api/market?symbol=${symbol}&count=240`, { cache: "no-store" });
+      const json = (await response.json()) as MarketResponse;
+      if (json.ok && json.analysis) {
+        setMarket(json.analysis);
+        setFeedSource(json.source ?? "deriv");
+        setFeedError(json.feedError ?? null);
+      }
+    } catch {
+      setFeedError("Market feed is unreachable right now");
+    }
+  }, []);
+
+  useEffect(() => {
+    const kickoff = setTimeout(() => void refresh(), 0);
+    const timer = setInterval(() => void refresh(), 5_000);
+    return () => {
+      clearTimeout(kickoff);
+      clearInterval(timer);
+    };
+  }, [refresh]);
+
+  useEffect(() => {
+    const kickoff = setTimeout(() => void loadMarket(viewSymbol), 0);
+    const timer = setInterval(() => void loadMarket(viewSymbol), 4_000);
+    return () => {
+      clearTimeout(kickoff);
+      clearInterval(timer);
+    };
+  }, [loadMarket, viewSymbol]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 4_500);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const call = useCallback(
+    async (action: string, payload: Record<string, unknown> = {}) => {
+      setBusy(action);
+      try {
+        const response = await fetch("/api/bot", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action, ...payload }),
+        });
+        const json = (await response.json()) as { ok: boolean; message?: string; error?: string; state?: BotState };
+        if (json.state) setState(json.state);
+        setToast({ kind: json.ok ? "ok" : "err", text: json.ok ? json.message ?? "Done" : json.error ?? "Action failed" });
+        if (json.ok) await loadMarket(viewSymbol);
+        return json.ok;
+      } catch {
+        setToast({ kind: "err", text: "Network error — could not reach the engine" });
+        return false;
+      } finally {
+        setBusy(null);
+      }
+    },
+    [loadMarket, viewSymbol],
+  );
+
+  const config = state.config;
+  const value = <K extends keyof ConfigDTO>(key: K): ConfigDTO[K] =>
+    (form[key] !== undefined ? form[key] : config[key]) as ConfigDTO[K];
+  const setValue = <K extends keyof ConfigDTO>(key: K, next: ConfigDTO[K]) => setForm((prev) => ({ ...prev, [key]: next }));
+
+  const saveConfig = async (patch?: Partial<ConfigDTO>) => {
+    const ok = await call("config", { config: { ...form, ...patch } });
+    if (ok) {
+      setForm({});
+      setAutoSaved(Date.now());
+    }
+  };
+
+  const changeSymbol = async (symbol: string) => {
+    setViewSymbol(symbol);
+    setForm((prev) => ({ ...prev, symbol }));
+    await call("config", { config: { ...form, symbol } });
+    await loadMarket(symbol);
+  };
+
+  const activeAccount = state.activeAccount;
+  const latestSignal = state.signals[0] ?? null;
+  const analysisForCard = market;
+  const hasDemoAccount = state.accounts.some((account) => account.accountType === "demo");
+  const hasLiveAccount = state.accounts.some((account) => account.accountType === "live");
+  const engineRunning = state.runtime.running;
+  const openPositions = useMemo(() => state.trades.filter((trade) => trade.status === "open"), [state.trades]);
+  const displaySignal = useMemo(() => {
+    if (analysisForCard?.actionable) {
+      return {
+        publicId: latestSignal?.publicId ?? "PREVIEW",
+        symbol: analysisForCard.symbol,
+        displayName: analysisForCard.displayName,
+        contractType: analysisForCard.actionSide,
+        confidence: analysisForCard.confidence,
+        entrySpot: analysisForCard.price,
+        duration: config.duration,
+        durationUnit: config.durationUnit,
+        entryTime: new Date(analysisForCard.tickEpoch * 1000).toISOString(),
+        // Derived from the tick clock, not the render clock, so the render stays pure.
+        expiresAt: new Date((analysisForCard.tickEpoch + config.duration * 2) * 1000).toISOString(),
+        status: "pending",
+        analysis: analysisForCard,
+      };
+    }
+    if (latestSignal) return latestSignal;
+    return null;
+  }, [analysisForCard, config.duration, config.durationUnit, latestSignal]);
+
+  const stats = state.stats;
+  const engineTone = engineRunning ? (state.runtime.engineMode === "live" ? "text-fall" : "text-rise") : "text-slate-400";
+
+  async function runBacktest() {
+    setBusy("backtest");
+    try {
+      const response = await fetch("/api/backtest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbol: viewSymbol,
+          minConfidence: Number(value("minConfidence")),
+          duration: Number(value("duration")),
+          payoutRate: Number(value("payoutRate")),
+        }),
+      });
+      const json = (await response.json()) as { ok: boolean; result?: BacktestResult; error?: string };
+      if (json.ok && json.result) {
+        setBacktest(json.result);
+        setToast({ kind: "ok", text: `Backtest complete — ${json.result.trades.length} simulated trades` });
+      } else {
+        setToast({ kind: "err", text: json.error ?? "Backtest failed" });
+      }
+    } catch {
+      setToast({ kind: "err", text: "Backtest failed" });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-[1440px] px-4 pb-16 sm:px-6">
+      {toast && (
+        <div
+          className={`fixed bottom-5 left-1/2 z-[70] -translate-x-1/2 rounded-xl border px-4 py-2.5 text-[12.5px] font-medium shadow-2xl backdrop-blur-xl ${
+            toast.kind === "ok"
+              ? "border-rise/35 bg-[#0c1a16]/95 text-emerald-200"
+              : "border-fall/35 bg-[#1a0d11]/95 text-rose-200"
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+
+      {/* header */}
+      <div className="flex flex-col gap-4 py-6 lg:flex-row lg:items-end lg:justify-between">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="pill pill-lime">Trading terminal</span>
+            <span className="pill">Deriv API v3</span>
+            <span className={`flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] ${feedSource === "deriv" ? "text-emerald-300" : "text-amber-300"}`}>
+              <span className={`live-dot h-1.5 w-1.5 rounded-full ${feedSource === "deriv" ? "bg-rise" : "bg-amber-400"}`} />
+              {feedSource === "deriv" ? "Live feed" : "Simulated feed"}
+            </span>
+          </div>
+          <h1 className="mt-2 text-[26px] font-bold tracking-tight text-white sm:text-[30px]">Rise / Fall command desk</h1>
+          <p className="mt-1 max-w-2xl text-[13px] text-slate-500">
+            Six-filter confluence engine, shareable signals and guarded auto-execution across paper, demo and live Deriv accounts.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => void call("cycle")} disabled={busy !== null} className="btn btn-ghost !py-2 text-[12.5px]">
+            {busy === "cycle" ? "Scanning…" : "Run scan now"}
+          </button>
+          <button type="button" onClick={() => void refresh()} className="btn btn-ghost !py-2 text-[12.5px]">
+            <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2v3.2H9.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+            Refresh
+          </button>
+          {engineRunning ? (
+            <button type="button" onClick={() => void call("stop")} disabled={busy !== null} className="btn btn-danger !py-2 text-[12.5px]">
+              ■ Stop engine
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void call("start", { mode: startMode })}
+              disabled={busy !== null}
+              className="btn btn-primary !py-2 text-[12.5px]"
+            >
+              ▶ Start {startMode} engine
+            </button>
+          )}
+        </div>
+      </div>
+
+      {feedError && feedSource === "simulated" && (
+        <div className="mb-4 rounded-xl border border-amber-300/25 bg-amber-300/[0.06] px-4 py-2.5 text-[11.5px] text-amber-200/90">
+          Deriv&apos;s public feed could not be reached from this server, so the engine is labelling a simulated random-walk feed.
+          Signals remain fully functional and paper trades still settle locally — reconnect for live prices.
+        </div>
+      )}
+
+      {/* stats strip */}
+      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+        <StatCard
+          label="Engine"
+          value={engineRunning ? "RUNNING" : "IDLE"}
+          tone={engineTone}
+          sub={`${state.runtime.engineMode.toUpperCase()} · ${config.symbol}`}
+          dot
+        />
+        <StatCard
+          label="Session P&L"
+          value={`${state.runtime.sessionPnl >= 0 ? "+" : ""}${currency(state.runtime.sessionPnl)}`}
+          tone={state.runtime.sessionPnl >= 0 ? "text-emerald-300" : "text-rose-300"}
+          sub={`${state.runtime.tradesCount} trades · ${openPositions.length} open`}
+        />
+        <StatCard
+          label="Signal hit rate"
+          value={`${stats.winRate}%`}
+          tone={stats.winRate >= 52.6 ? "text-lime" : "text-white"}
+          sub={`${stats.wins}W / ${stats.losses}L · ${stats.settledSignals} settled`}
+        />
+        <StatCard
+          label="Active account"
+          value={activeAccount ? activeAccount.loginId : "PAPER MODE"}
+          sub={activeAccount ? `${currency(activeAccount.balance)} · ${activeAccount.accountType}` : "No token connected"}
+          tone={activeAccount ? "text-white" : "text-slate-300"}
+        />
+      </div>
+
+      {/* chart + command */}
+      <div className="mt-3 grid gap-3 xl:grid-cols-3">
+        <div className="card p-4 sm:p-5 xl:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex -space-x-1">
+                {["R_100", "1HZ100V", "R_50", "R_75", "1HZ10V"].map((symbol) => (
+                  <button
+                    key={symbol}
+                    type="button"
+                    onClick={() => void changeSymbol(symbol)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                      viewSymbol === symbol
+                        ? "border-lime/40 bg-lime/12 text-lime"
+                        : "border-white/8 bg-white/[0.03] text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {MARKETS[symbol]?.short ?? symbol}
+                  </button>
+                ))}
+              </div>
+              <select
+                value={viewSymbol}
+                onChange={(event) => void changeSymbol(event.target.value)}
+                className="field !w-auto !py-1.5 text-[11.5px]"
+                aria-label="Market"
+              >
+                {Object.entries(MARKETS).map(([symbol, meta]) => (
+                  <option key={symbol} value={symbol}>
+                    {meta.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="text-right">
+                <p className="label">Spot</p>
+                <p className="mono text-[19px] font-semibold leading-tight text-white">{spot(market?.price)}</p>
+              </div>
+              <div
+                className={`rounded-lg px-2 py-1 text-[11px] font-semibold ${
+                  (market?.indicators.changePct ?? 0) >= 0 ? "bg-rise/12 text-emerald-300" : "bg-fall/12 text-rose-300"
+                }`}
+              >
+                {(market?.indicators.changePct ?? 0) >= 0 ? "+" : ""}
+                {(market?.indicators.changePct ?? 0).toFixed(3)}%
+              </div>
+            </div>
+          </div>
+          <div className="mt-3 rounded-xl border border-white/6 bg-black/25 p-2">
+            <PriceChart ticks={market?.ticks ?? []} analysis={market} height={280} />
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <MicroStat label="Regime" value={market?.regime ?? "—"} />
+            <MicroStat label="RSI 14" value={market ? market.indicators.rsi.toFixed(1) : "—"} />
+            <MicroStat label="ATR %" value={market ? `${market.indicators.atrPct.toFixed(3)}%` : "—"} />
+            <MicroStat label="Momentum" value={market ? `${market.indicators.momentumPct >= 0 ? "+" : ""}${market.indicators.momentumPct.toFixed(3)}%` : "—"} />
+          </div>
+        </div>
+
+        <div className="card flex flex-col p-4 sm:p-5">
+          <div className="flex items-start justify-between">
+            <div>
+              <p className="section-title">Engine command</p>
+              <p className="mt-0.5 text-[11px] text-slate-500">Rails enforced before every order</p>
+            </div>
+            <span className={`pill ${engineRunning ? "pill-lime" : ""}`}>{engineRunning ? "armed" : "standby"}</span>
+          </div>
+
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-white/8 bg-black/25 p-3">
+            <Gauge value={market?.confidence ?? 0} size={112} />
+            <div className="min-w-0 flex-1">
+              <p className="label">Live verdict</p>
+              <p className={`text-[17px] font-bold leading-tight ${market?.actionable ? (market.actionSide === "RISE" ? "text-emerald-300" : "text-rose-300") : "text-slate-300"}`}>
+                {market?.actionable ? `${market.actionSide} ✓` : "NO TRADE"}
+              </p>
+              <p className="mt-1 text-[11px] leading-snug text-slate-500">{market?.summary}</p>
+              <div className="mt-2 flex items-center gap-2">
+                <span className="pill !px-2 !py-0.5 !text-[9px]">gate {config.minConfidence}%</span>
+                <span className="pill !px-2 !py-0.5 !text-[9px]">{market?.regime ?? "—"}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <label>
+              <span className="field-label">Start mode</span>
+              <select value={startMode} onChange={(event) => setStartMode(event.target.value as "paper" | "demo" | "live")} className="field">
+                <option value="paper">Paper · simulated</option>
+                <option value="demo" disabled={!hasDemoAccount}>Demo · {hasDemoAccount ? "token" : "connect"}</option>
+                <option value="live" disabled={!hasLiveAccount}>Live · real money</option>
+              </select>
+            </label>
+            <div>
+              <span className="field-label">Execution</span>
+              <button
+                type="button"
+                onClick={() => void saveConfig({ autoTrade: !config.autoTrade })}
+                className={`field flex items-center justify-between !py-[7px] ${config.autoTrade ? "!border-lime/35" : ""}`}
+              >
+                <span className={config.autoTrade ? "text-lime" : "text-slate-400"}>{config.autoTrade ? "Auto ON" : "Auto OFF"}</span>
+                <span className={`h-3.5 w-6 rounded-full p-0.5 ${config.autoTrade ? "bg-lime/30" : "bg-white/10"}`}>
+                  <span className={`block h-2.5 w-2.5 rounded-full transition ${config.autoTrade ? "translate-x-2.5 bg-lime" : "bg-slate-400"}`} />
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-3 space-y-2 rounded-xl border border-white/8 bg-black/20 p-3 text-[11.5px]">
+            <Rail label="Session trade cap" value={`${state.runtime.tradesCount} / ${config.maxTradesPerSession}`} progress={(state.runtime.tradesCount / config.maxTradesPerSession) * 100} />
+            <Rail label="Stop-loss" value={`${currency(Math.min(0, state.runtime.sessionPnl))} / -${currency(config.stopLoss)}`} progress={(Math.abs(Math.min(0, state.runtime.sessionPnl)) / config.stopLoss) * 100} tone="fall" />
+            <Rail label="Consecutive losses" value={`${state.runtime.consecutiveLosses} / ${config.maxConsecutiveLosses}`} progress={(state.runtime.consecutiveLosses / config.maxConsecutiveLosses) * 100} tone="fall" />
+            <Rail label="Take-profit" value={`${currency(Math.max(0, state.runtime.sessionPnl))} / ${currency(config.takeProfit)}`} progress={(Math.max(0, state.runtime.sessionPnl) / config.takeProfit) * 100} />
+          </div>
+
+          <div className="mt-auto flex items-center justify-between gap-2 pt-3">
+            <button type="button" onClick={() => void call("reset")} className="text-[11px] text-slate-500 underline-offset-4 hover:text-white hover:underline">
+              Reset session counters
+            </button>
+            <Link href="/strategy" className="text-[11px] text-slate-500 underline-offset-4 hover:text-white hover:underline">
+              Read the playbook →
+            </Link>
+          </div>
+          {(state.runtime.stopReason || state.runtime.lastError) && (
+            <p className={`mt-2 rounded-lg px-2.5 py-2 text-[11px] ${state.runtime.stopReason ? "bg-amber-300/8 text-amber-200" : "bg-fall/8 text-rose-200"}`}>
+              {state.runtime.stopReason ?? state.runtime.lastError}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* signal + tables */}
+      <div className="mt-3 grid gap-3 xl:grid-cols-3">
+        <div>
+          {displaySignal ? (
+            <SignalCard signal={displaySignal} />
+          ) : (
+            <div className="card grid h-full place-items-center p-8 text-center">
+              <div>
+                <span className="mx-auto grid h-11 w-11 place-items-center rounded-full border border-white/10 bg-white/5 text-lg">◎</span>
+                <p className="mt-3 text-[13px] font-semibold text-white">Engine scanning</p>
+                <p className="mt-1 max-w-[230px] text-[11.5px] text-slate-500">No qualified Rise/Fall setup yet. The engine abstains instead of forcing a trade.</p>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="card overflow-hidden xl:col-span-2">
+          <div className="flex items-center gap-1 border-b border-white/8 px-3 pt-3">
+            {([
+              ["signals", `Signals · ${state.signals.length}`],
+              ["positions", `Positions · ${openPositions.length}`],
+              ["activity", "Activity"],
+              ["backtest", "Backtest"],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTab(key)}
+                className={`rounded-t-lg px-3 py-2 text-[12px] font-semibold transition ${
+                  tab === key ? "bg-white/6 text-white" : "text-slate-500 hover:text-slate-200"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <Link href="/signals" className="ml-auto pb-1 pr-1 text-[11px] text-slate-500 hover:text-lime">
+              Public feed →
+            </Link>
+          </div>
+
+          <div className="max-h-[420px] overflow-auto">
+            {tab === "signals" && (
+              <table className="w-full text-left text-[11.5px]">
+                <thead className="sticky top-0 bg-ink-900/95 text-[9.5px] uppercase tracking-[0.1em] text-slate-500 backdrop-blur">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">Signal</th>
+                    <th className="px-2 py-2 font-medium">Side</th>
+                    <th className="px-2 py-2 font-medium">Conf.</th>
+                    <th className="hidden px-2 py-2 font-medium sm:table-cell">Entry</th>
+                    <th className="hidden px-2 py-2 font-medium sm:table-cell">Exit</th>
+                    <th className="px-2 py-2 font-medium">Status</th>
+                    <th className="px-3 py-2 text-right font-medium">Time</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {state.signals.map((signal) => (
+                    <tr key={signal.id} className="border-t border-white/5 hover:bg-white/[0.025]">
+                      <td className="px-3 py-2">
+                        <Link href={`/signals/${signal.publicId}`} className="mono text-[11px] text-lime hover:underline">{signal.publicId}</Link>
+                        <p className="text-[10px] text-slate-500">{signal.displayName}</p>
+                      </td>
+                      <td className={`px-2 py-2 font-semibold ${signal.contractType === "RISE" ? "text-emerald-300" : "text-rose-300"}`}>{signal.contractType}</td>
+                      <td className="mono px-2 py-2 text-slate-300">{signal.confidence}%</td>
+                      <td className="mono hidden px-2 py-2 text-slate-400 sm:table-cell">{spot(signal.entrySpot)}</td>
+                      <td className="mono hidden px-2 py-2 text-slate-400 sm:table-cell">{spot(signal.exitSpot)}</td>
+                      <td className="px-2 py-2"><span className={statusPill(signal.status)}>{signal.status}</span></td>
+                      <td className="px-3 py-2 text-right text-[10px] text-slate-500">{new Date(signal.createdAt).toLocaleTimeString()} </td>
+                    </tr>
+                  ))}
+                  {state.signals.length === 0 && (
+                    <tr><td colSpan={7} className="px-4 py-10 text-center text-[12px] text-slate-500">No signals yet — start the engine or run a scan.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+
+            {tab === "positions" && (
+              <table className="w-full text-left text-[11.5px]">
+                <thead className="sticky top-0 bg-ink-900/95 text-[9.5px] uppercase tracking-[0.1em] text-slate-500 backdrop-blur">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">Mode</th>
+                    <th className="px-2 py-2 font-medium">Contract</th>
+                    <th className="px-2 py-2 font-medium">Stake</th>
+                    <th className="hidden px-2 py-2 font-medium sm:table-cell">Entry</th>
+                    <th className="hidden px-2 py-2 font-medium sm:table-cell">Exit</th>
+                    <th className="px-2 py-2 font-medium">P&L</th>
+                    <th className="px-3 py-2 text-right font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {state.trades.map((trade) => (
+                    <tr key={trade.id} className="border-t border-white/5 hover:bg-white/[0.025]">
+                      <td className="px-3 py-2">
+                        <span className="pill !px-1.5 !py-0.5 !text-[8.5px]">{trade.mode}</span>
+                      </td>
+                      <td className="px-2 py-2">
+                        <span className={`font-semibold ${trade.contractType === "RISE" ? "text-emerald-300" : "text-rose-300"}`}>
+                          {trade.contractType === "RISE" ? "▲" : "▼"} {trade.symbol}
+                        </span>
+                        <p className="mono text-[9.5px] text-slate-500">{trade.contractId ? `#${trade.contractId}` : trade.error ? trade.error.slice(0, 34) : `#${trade.id}`}</p>
+                      </td>
+                      <td className="mono px-2 py-2 text-slate-300">{currency(trade.stake)}</td>
+                      <td className="mono hidden px-2 py-2 text-slate-400 sm:table-cell">{spot(trade.entrySpot)}</td>
+                      <td className="mono hidden px-2 py-2 text-slate-400 sm:table-cell">{spot(trade.exitSpot)}</td>
+                      <td className={`mono px-2 py-2 font-semibold ${(trade.profit ?? 0) > 0 ? "text-emerald-300" : (trade.profit ?? 0) < 0 ? "text-rose-300" : "text-slate-500"}`}>
+                        {trade.profit === null ? "—" : `${trade.profit >= 0 ? "+" : ""}${currency(trade.profit)}`}
+                      </td>
+                      <td className="px-3 py-2 text-right"><span className={statusPill(trade.status)}>{trade.status}</span></td>
+                    </tr>
+                  ))}
+                  {state.trades.length === 0 && (
+                    <tr><td colSpan={7} className="px-4 py-10 text-center text-[12px] text-slate-500">No positions yet. The first trade appears the moment the gate passes.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+
+            {tab === "activity" && (
+              <ul className="divide-y divide-white/5">
+                {state.events.map((event) => (
+                  <li key={event.id} className="flex items-start gap-2.5 px-4 py-2.5">
+                    <span
+                      className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${
+                        event.level === "error" ? "bg-fall" : event.level === "warning" ? "bg-amber-400" : event.level === "success" ? "bg-rise" : "bg-slate-500"
+                      }`}
+                    />
+                    <p className="flex-1 text-[11.5px] leading-snug text-slate-300">{event.message}</p>
+                    <span className="mono shrink-0 text-[9.5px] text-slate-600">{new Date(event.createdAt).toLocaleTimeString()}</span>
+                  </li>
+                ))}
+                {state.events.length === 0 && <li className="px-4 py-10 text-center text-[12px] text-slate-500">Engine events will stream here.</li>}
+              </ul>
+            )}
+
+            {tab === "backtest" && (
+              <div className="p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[12.5px] font-semibold text-white">Replay the confluence engine on recent ticks</p>
+                    <p className="text-[11px] text-slate-500">Entry on the signal tick, exit {config.duration} ticks later, flat stake, no martingale.</p>
+                  </div>
+                  <button type="button" onClick={() => void runBacktest()} disabled={busy !== null} className="btn btn-primary !py-1.5 text-[11.5px]">
+                    {busy === "backtest" ? "Replaying…" : "Run backtest"}
+                  </button>
+                </div>
+                {backtest ? (
+                  <div className="mt-3">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      <MicroStat label="Win rate" value={`${backtest.winRate}%`} />
+                      <MicroStat label="Break-even" value={`${backtest.breakEvenWinRate}%`} />
+                      <MicroStat label="Net (R)" value={`${backtest.netPnl >= 0 ? "+" : ""}${backtest.netPnl}`} />
+                      <MicroStat label="Max DD (R)" value={`${backtest.maxDrawdown}`} />
+                    </div>
+                    <p className={`mt-2 rounded-lg px-2.5 py-2 text-[11px] ${backtest.winRate > backtest.breakEvenWinRate ? "bg-rise/8 text-emerald-200" : "bg-amber-300/8 text-amber-200"}`}>
+                      {backtest.trades.length} trades over {backtest.ticksTested} {backtest.source} ticks on {backtest.displayName}.{" "}
+                      {backtest.winRate > backtest.breakEvenWinRate
+                        ? "Above break-even for this sample — still inside noise on small samples. Re-test on fresh data."
+                        : "Below the break-even rate: this sample shows no edge. Do not scale this configuration."}
+                    </p>
+                    <div className="mt-2 max-h-[190px] overflow-auto">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="text-[9px] uppercase tracking-[0.1em] text-slate-600">
+                          <tr><th className="py-1 font-medium">Time</th><th className="py-1 font-medium">Side</th><th className="py-1 font-medium">Entry</th><th className="py-1 font-medium">Exit</th><th className="py-1 font-medium">Conf.</th><th className="py-1 text-right font-medium">Result</th></tr>
+                        </thead>
+                        <tbody>
+                          {[...backtest.trades].reverse().slice(0, 40).map((trade, index) => (
+                            <tr key={`${trade.epoch}-${index}`} className="border-t border-white/5">
+                              <td className="mono py-1 text-slate-500">{new Date(trade.epoch * 1000).toLocaleTimeString()}</td>
+                              <td className={`py-1 font-medium ${trade.side === "RISE" ? "text-emerald-300" : "text-rose-300"}`}>{trade.side}</td>
+                              <td className="mono py-1 text-slate-400">{spot(trade.entrySpot)}</td>
+                              <td className="mono py-1 text-slate-400">{spot(trade.exitSpot)}</td>
+                              <td className="mono py-1 text-slate-400">{trade.confidence}%</td>
+                              <td className={`py-1 text-right font-semibold ${trade.result === "won" ? "text-emerald-300" : trade.result === "lost" ? "text-rose-300" : "text-slate-500"}`}>{trade.result}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="mt-3 rounded-lg border border-dashed border-white/10 px-3 py-8 text-center text-[11.5px] text-slate-500">
+                    Run a backtest to compare the engine against the {((100 / (1 + config.payoutRate)) || 51.3).toFixed(1)}% break-even threshold.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* config + accounts */}
+      <div className="mt-3 grid gap-3 xl:grid-cols-3">
+        <div className="card p-4 sm:p-5 xl:col-span-2">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="section-title">Strategy &amp; risk configuration</p>
+              <p className="mt-0.5 text-[11px] text-slate-500">Every value is clamped server-side before it can reach the market.</p>
+            </div>
+            <div className="flex items-center gap-2">
+              {autoSaved && <span className="text-[10px] text-emerald-300">saved</span>}
+              <button type="button" onClick={() => void saveConfig()} disabled={busy !== null} className="btn btn-primary !py-1.5 text-[11.5px]">
+                {busy === "config" ? "Saving…" : "Save config"}
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <NumberField label="Stake (USD)" value={Number(value("stake"))} step={0.25} min={0.35} max={50} onChange={(next) => setValue("stake", next)} />
+            <NumberField label="Max stake" value={Number(value("maxStake"))} step={0.5} min={0.35} max={200} onChange={(next) => setValue("maxStake", next)} />
+            <NumberField label="Duration (ticks)" value={Number(value("duration"))} step={1} min={1} max={10} onChange={(next) => setValue("duration", Math.round(next))} />
+            <NumberField label="Payout rate" value={Number(value("payoutRate"))} step={0.01} min={0.5} max={1.2} onChange={(next) => setValue("payoutRate", next)} />
+            <NumberField label="Min confluence %" value={Number(value("minConfidence"))} step={1} min={40} max={95} onChange={(next) => setValue("minConfidence", Math.round(next))} />
+            <NumberField label="Cooldown (sec)" value={Number(value("cooldownSeconds"))} step={5} min={5} max={3600} onChange={(next) => setValue("cooldownSeconds", Math.round(next))} />
+            <NumberField label="Max trades / session" value={Number(value("maxTradesPerSession"))} step={1} min={1} max={200} onChange={(next) => setValue("maxTradesPerSession", Math.round(next))} />
+            <NumberField label="Max open positions" value={Number(value("maxOpenTrades"))} step={1} min={1} max={5} onChange={(next) => setValue("maxOpenTrades", Math.round(next))} />
+            <NumberField label="Take profit (USD)" value={Number(value("takeProfit"))} step={1} min={0.5} max={10000} onChange={(next) => setValue("takeProfit", next)} />
+            <NumberField label="Stop loss (USD)" value={Number(value("stopLoss"))} step={1} min={0.5} max={10000} onChange={(next) => setValue("stopLoss", next)} />
+            <NumberField label="Max consecutive losses" value={Number(value("maxConsecutiveLosses"))} step={1} min={1} max={20} onChange={(next) => setValue("maxConsecutiveLosses", Math.round(next))} />
+            <NumberField label="Martingale steps" value={Number(value("maxMartingaleSteps"))} step={1} min={0} max={5} onChange={(next) => setValue("maxMartingaleSteps", Math.round(next))} />
+          </div>
+
+          <div className="mt-3 grid gap-2 sm:grid-cols-3">
+            <ToggleRow
+              label="Martingale"
+              hint={`×${Number(value("martingaleMultiplier")).toFixed(2)} after a loss`}
+              checked={Boolean(value("martingale"))}
+              onChange={(next) => setValue("martingale", next)}
+            />
+            <ToggleRow
+              label="Publish signals"
+              hint="Broadcast every qualified signal"
+              checked={Boolean(value("publishSignals"))}
+              onChange={(next) => setValue("publishSignals", next)}
+            />
+            <div className="rounded-xl border border-white/8 bg-black/25 p-3">
+              <span className="field-label">Martingale multiplier</span>
+              <input
+                type="number"
+                step={0.1}
+                min={1}
+                max={4}
+                value={Number(value("martingaleMultiplier"))}
+                onChange={(event) => setValue("martingaleMultiplier", Number(event.target.value))}
+                className="field !py-1.5"
+              />
+            </div>
+          </div>
+          <p className="mt-3 rounded-lg border border-white/8 bg-black/20 px-3 py-2 text-[10.5px] leading-relaxed text-slate-500">
+            Risk rails: stake ≤ 4% of the account balance on funded modes · stake ≤ {currency(Number(value("maxStake")))} · one position at a time by
+            default · engine halts on stop-loss, take-profit, the trade cap or {Number(value("maxConsecutiveLosses"))} straight losses. Martingale is
+            off by default because it multiplies drawdown, not edge.
+          </p>
+        </div>
+
+        <div className="space-y-3">
+          <div className="card p-4 sm:p-5">
+            <div className="flex items-center justify-between">
+              <p className="section-title">Deriv accounts</p>
+              <span className="pill">{state.accounts.length} linked</span>
+            </div>
+            <div className="mt-3 space-y-2">
+              {state.accounts.map((account) => (
+                <div
+                  key={account.id}
+                  className={`rounded-xl border p-2.5 ${activeAccount?.id === account.id ? "border-lime/35 bg-lime/[0.05]" : "border-white/8 bg-black/25"}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className={`pill !px-1.5 !py-0.5 !text-[8.5px] ${account.accountType === "live" ? "pill-fall" : "pill-rise"}`}>
+                        {account.accountType}
+                      </span>
+                      <span className="mono text-[11.5px] text-white">{account.loginId}</span>
+                    </div>
+                    <span className="mono text-[11.5px] text-emerald-300">{currency(account.balance)}</span>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between">
+                    <span className="text-[10px] text-slate-500">{account.label} · {account.currency}</span>
+                    <div className="flex gap-1.5">
+                      {activeAccount?.id !== account.id && (
+                        <button type="button" onClick={() => void call("select_account", { accountId: account.id })} className="rounded-md border border-white/10 px-2 py-1 text-[10px] text-slate-300 hover:bg-white/5">
+                          Use
+                        </button>
+                      )}
+                      <button type="button" onClick={() => void call("disconnect", { accountId: account.id })} className="rounded-md border border-fall/25 px-2 py-1 text-[10px] text-rose-300 hover:bg-fall/10">
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+              {state.accounts.length === 0 && (
+                <p className="rounded-xl border border-dashed border-white/10 px-3 py-4 text-center text-[11px] text-slate-500">
+                  No accounts connected. The bot runs in paper mode until you add a token.
+                </p>
+              )}
+            </div>
+
+            <div className="mt-3">
+              <label className="field-label" htmlFor="deriv-token">Deriv API token (trade scope)</label>
+              <input
+                id="deriv-token"
+                type="password"
+                value={token}
+                onChange={(event) => setToken(event.target.value)}
+                placeholder="pat_… or your v3 API token"
+                className="field mono !text-[11.5px]"
+                autoComplete="off"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await call("connect", { token });
+                  if (ok) setToken("");
+                }}
+                disabled={busy !== null || token.length < 10}
+                className="btn btn-ghost mt-2 w-full !py-1.5 text-[11.5px]"
+              >
+                {busy === "connect" ? "Verifying with Deriv…" : "Connect demo or live account"}
+              </button>
+              <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
+                Create a token at{" "}
+                <a href="https://app.deriv.com/account/api-token" target="_blank" rel="noreferrer" className="text-lime hover:underline">
+                  app.deriv.com/account/api-token
+                </a>{" "}
+                with <span className="text-slate-300">Read</span> + <span className="text-slate-300">Trade</span>. A token belongs to one account, so add your
+                demo token and your real token separately. Tokens are AES-encrypted at rest and never returned to the browser.
+              </p>
+            </div>
+          </div>
+
+          <div className={`card p-4 sm:p-5 ${config.liveArmed ? "!border-fall/35" : ""}`}>
+            <div className="flex items-center justify-between">
+              <p className="section-title">Live-money interlock</p>
+              <span className={`pill !px-2 !py-0.5 !text-[9px] ${config.liveArmed ? "pill-fall" : ""}`}>{config.liveArmed ? "ARMED" : "LOCKED"}</span>
+            </div>
+            <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+              Real-money orders stay blocked until you arm them here. The interlock resets whenever the active account changes or the engine stops.
+            </p>
+            {config.liveArmed ? (
+              <button type="button" onClick={() => void call("arm_live", { armed: false })} className="btn btn-danger mt-3 w-full !py-1.5 text-[11.5px]">
+                Disarm live trading
+              </button>
+            ) : (
+              <div className="mt-3 flex gap-2">
+                <input
+                  value={armText}
+                  onChange={(event) => setArmText(event.target.value.toUpperCase())}
+                  placeholder="type LIVE"
+                  className="field mono !py-1.5 !text-[11px]"
+                  aria-label="Type LIVE to arm"
+                />
+                <button
+                  type="button"
+                  disabled={armText !== "LIVE" || !hasLiveAccount}
+                  onClick={async () => {
+                    const ok = await call("arm_live", { armed: true });
+                    if (ok) setArmText("");
+                  }}
+                  className="btn btn-primary !py-1.5 text-[11.5px]"
+                >
+                  Arm
+                </button>
+              </div>
+            )}
+            {!hasLiveAccount && <p className="mt-2 text-[10px] text-slate-600">Connect a real account to enable this interlock.</p>}
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-3 grid gap-3 lg:grid-cols-2">
+        <div className="card p-4 sm:p-5">
+          <div className="flex items-center justify-between">
+            <p className="section-title">Equity curve</p>
+            <span className="mono text-[12px] text-slate-400">{currency(stats.netPnl)}</span>
+          </div>
+          <EquityCurve data={stats.equity} />
+        </div>
+        <div className="card p-4 sm:p-5">
+          <p className="section-title">Market performance</p>
+          <div className="mt-3 space-y-2.5">
+            {(stats.bySymbol.length > 0 ? stats.bySymbol : [{ symbol: viewSymbol, wins: 0, losses: 0, winRate: 0 }]).map((row) => (
+              <div key={row.symbol}>
+                <div className="flex items-center justify-between text-[11.5px]">
+                  <span className="text-slate-300">{MARKETS[row.symbol]?.name ?? row.symbol}</span>
+                  <span className="mono text-slate-400">{row.wins}W / {row.losses}L · {row.winRate}%</span>
+                </div>
+                <div className="mt-1"><Meter value={row.winRate} tone={row.winRate >= 52.6 ? "rise" : "fall"} /></div>
+              </div>
+            ))}
+            <p className="pt-1 text-[10px] text-slate-600">Break-even at a 95% payout is 51.3%. Samples under ~100 trades are statistical noise.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StatCard({ label, value, sub, tone = "text-white", dot = false }: { label: string; value: string; sub: string; tone?: string; dot?: boolean }) {
+  return (
+    <div className="card px-3.5 py-3">
+      <p className="label">{label}</p>
+      <p className={`mono mt-1 flex items-center gap-1.5 text-[16px] font-semibold leading-tight ${tone}`}>
+        {dot && <span className={`live-dot h-1.5 w-1.5 rounded-full ${tone.includes("fall") ? "bg-fall" : tone.includes("rise") ? "bg-rise" : "bg-slate-500"}`} />}
+        {value}
+      </p>
+      <p className="mt-0.5 truncate text-[10.5px] text-slate-500">{sub}</p>
+    </div>
+  );
+}
+
+function MicroStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg border border-white/7 bg-white/[0.025] px-2.5 py-2">
+      <p className="text-[9px] uppercase tracking-[0.1em] text-slate-500">{label}</p>
+      <p className="mono mt-0.5 text-[12px] font-semibold text-slate-200">{value}</p>
+    </div>
+  );
+}
+
+function Rail({ label, value, progress, tone = "lime" }: { label: string; value: string; progress: number; tone?: "lime" | "fall" }) {
+  return (
+    <div>
+      <div className="flex items-center justify-between text-[10.5px]">
+        <span className="text-slate-500">{label}</span>
+        <span className="mono text-slate-300">{value}</span>
+      </div>
+      <div className="mt-1"><Meter value={Math.max(0, Math.min(100, progress))} tone={tone} /></div>
+    </div>
+  );
+}
+
+function NumberField({
+  label,
+  value,
+  onChange,
+  step,
+  min,
+  max,
+}: {
+  label: string;
+  value: number;
+  onChange: (next: number) => void;
+  step: number;
+  min: number;
+  max: number;
+}) {
+  return (
+    <label>
+      <span className="field-label">{label}</span>
+      <input
+        type="number"
+        value={Number.isFinite(value) ? value : ""}
+        step={step}
+        min={min}
+        max={max}
+        onChange={(event) => onChange(Number(event.target.value))}
+        className="field mono !py-1.5 !text-[12px]"
+      />
+    </label>
+  );
+}
+
+function ToggleRow({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (next: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onChange(!checked)}
+      className={`flex items-center justify-between gap-2 rounded-xl border p-3 text-left transition ${checked ? "border-lime/35 bg-lime/[0.06]" : "border-white/8 bg-black/25"}`}
+    >
+      <span>
+        <span className={`block text-[11.5px] font-semibold ${checked ? "text-lime" : "text-slate-300"}`}>{label}</span>
+        <span className="block text-[10px] text-slate-500">{hint}</span>
+      </span>
+      <span className={`h-3.5 w-6 shrink-0 rounded-full p-0.5 ${checked ? "bg-lime/30" : "bg-white/10"}`}>
+        <span className={`block h-2.5 w-2.5 rounded-full transition ${checked ? "translate-x-2.5 bg-lime" : "bg-slate-400"}`} />
+      </span>
+    </button>
+  );
+}

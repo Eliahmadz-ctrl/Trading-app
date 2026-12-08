@@ -1,0 +1,137 @@
+import {
+  bigint,
+  boolean,
+  doublePrecision,
+  integer,
+  jsonb,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+} from "drizzle-orm/pg-core";
+import type { Analysis } from "@/lib/analysis";
+
+export const accounts = pgTable("accounts", {
+  id: serial("id").primaryKey(),
+  label: text("label").notNull(),
+  loginId: text("login_id").notNull(),
+  token: text("token").notNull(),
+  accountType: text("account_type").notNull().default("demo"),
+  currency: text("currency").notNull().default("USD"),
+  balance: doublePrecision("balance").notNull().default(0),
+  isVirtual: boolean("is_virtual").notNull().default(true),
+  status: text("status").notNull().default("connected"),
+  lastError: text("last_error"),
+  lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const botConfig = pgTable("bot_config", {
+  id: integer("id").primaryKey().default(1),
+  symbol: text("symbol").notNull().default("R_100"),
+  strategy: text("strategy").notNull().default("confluence"),
+  duration: integer("duration").notNull().default(5),
+  durationUnit: text("duration_unit").notNull().default("t"),
+  stake: doublePrecision("stake").notNull().default(1),
+  maxStake: doublePrecision("max_stake").notNull().default(5),
+  payoutRate: doublePrecision("payout_rate").notNull().default(0.95),
+  minConfidence: integer("min_confidence").notNull().default(68),
+  cooldownSeconds: integer("cooldown_seconds").notNull().default(60),
+  maxTradesPerSession: integer("max_trades_per_session").notNull().default(20),
+  takeProfit: doublePrecision("take_profit").notNull().default(10),
+  stopLoss: doublePrecision("stop_loss").notNull().default(10),
+  maxConsecutiveLosses: integer("max_consecutive_losses").notNull().default(3),
+  martingale: boolean("martingale").notNull().default(false),
+  martingaleMultiplier: doublePrecision("martingale_multiplier").notNull().default(2),
+  maxMartingaleSteps: integer("max_martingale_steps").notNull().default(2),
+  maxOpenTrades: integer("max_open_trades").notNull().default(1),
+  autoTrade: boolean("auto_trade").notNull().default(true),
+  publishSignals: boolean("publish_signals").notNull().default(true),
+  liveArmed: boolean("live_armed").notNull().default(false),
+  activeAccountId: integer("active_account_id"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const signals = pgTable("signals", {
+  id: serial("id").primaryKey(),
+  publicId: text("public_id").notNull().unique(),
+  symbol: text("symbol").notNull(),
+  displayName: text("display_name").notNull(),
+  contractType: text("contract_type").notNull(),
+  duration: integer("duration").notNull(),
+  durationUnit: text("duration_unit").notNull().default("t"),
+  confidence: integer("confidence").notNull(),
+  bias: doublePrecision("bias").notNull().default(0),
+  entrySpot: doublePrecision("entry_spot").notNull(),
+  exitSpot: doublePrecision("exit_spot"),
+  entryEpoch: bigint("entry_epoch", { mode: "number" }).notNull(),
+  entryTime: timestamp("entry_time", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  status: text("status").notNull().default("pending"),
+  source: text("source").notNull().default("bot"),
+  summary: text("summary").notNull().default(""),
+  analysis: jsonb("analysis").$type<Analysis>(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const trades = pgTable("trades", {
+  id: serial("id").primaryKey(),
+  signalId: integer("signal_id"),
+  accountId: integer("account_id"),
+  mode: text("mode").notNull().default("paper"),
+  contractId: text("contract_id"),
+  proposalId: text("proposal_id"),
+  symbol: text("symbol").notNull(),
+  contractType: text("contract_type").notNull(),
+  stake: doublePrecision("stake").notNull(),
+  entrySpot: doublePrecision("entry_spot"),
+  exitSpot: doublePrecision("exit_spot"),
+  entryEpoch: bigint("entry_epoch", { mode: "number" }).notNull(),
+  duration: integer("duration").notNull(),
+  durationUnit: text("duration_unit").notNull().default("t"),
+  payout: doublePrecision("payout"),
+  profit: doublePrecision("profit"),
+  status: text("status").notNull().default("open"),
+  confidence: integer("confidence"),
+  error: text("error"),
+  openedAt: timestamp("opened_at", { withTimezone: true }).notNull().defaultNow(),
+  settledAt: timestamp("settled_at", { withTimezone: true }),
+});
+
+export const events = pgTable("events", {
+  id: serial("id").primaryKey(),
+  level: text("level").notNull().default("info"),
+  message: text("message").notNull(),
+  meta: jsonb("meta"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const runtime = pgTable("runtime", {
+  id: integer("id").primaryKey().default(1),
+  running: boolean("running").notNull().default(false),
+  engineMode: text("engine_mode").notNull().default("paper"),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  stopReason: text("stop_reason"),
+  sessionPnl: doublePrecision("session_pnl").notNull().default(0),
+  consecutiveLosses: integer("consecutive_losses").notNull().default(0),
+  wins: integer("wins").notNull().default(0),
+  losses: integer("losses").notNull().default(0),
+  tradesCount: integer("trades_count").notNull().default(0),
+  dayKey: text("day_key").notNull().default(""),
+  lastTradeAt: timestamp("last_trade_at", { withTimezone: true }),
+  lastSignalAt: timestamp("last_signal_at", { withTimezone: true }),
+  lastCycleAt: timestamp("last_cycle_at", { withTimezone: true }),
+  lastHeartbeat: timestamp("last_heartbeat", { withTimezone: true }),
+  lastError: text("last_error"),
+  lastAnalysis: jsonb("last_analysis").$type<Analysis>(),
+  lastPrice: doublePrecision("last_price"),
+  feedSource: text("feed_source").notNull().default("unknown"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type Account = typeof accounts.$inferSelect;
+export type BotConfig = typeof botConfig.$inferSelect;
+export type Signal = typeof signals.$inferSelect;
+export type Trade = typeof trades.$inferSelect;
+export type EventRow = typeof events.$inferSelect;
+export type Runtime = typeof runtime.$inferSelect;

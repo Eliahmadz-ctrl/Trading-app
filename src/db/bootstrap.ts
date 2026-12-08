@@ -1,0 +1,146 @@
+import { sql } from "drizzle-orm";
+import { db } from "@/db";
+
+/**
+ * Idempotent schema bootstrap.
+ *
+ * Hosted deploys (Vercel, Render, Railway, Fly, Docker) must not depend on a
+ * manual `drizzle-kit push` step. Every statement here is CREATE ... IF NOT
+ * EXISTS, so it is safe on a fresh database, safe on every cold start, and
+ * safe when several instances boot at once.
+ */
+const STATEMENTS = [
+  sql`CREATE TABLE IF NOT EXISTS accounts (
+    id serial PRIMARY KEY,
+    label text NOT NULL,
+    login_id text NOT NULL,
+    token text NOT NULL,
+    account_type text NOT NULL DEFAULT 'demo',
+    currency text NOT NULL DEFAULT 'USD',
+    balance double precision NOT NULL DEFAULT 0,
+    is_virtual boolean NOT NULL DEFAULT true,
+    status text NOT NULL DEFAULT 'connected',
+    last_error text,
+    last_sync_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  sql`CREATE TABLE IF NOT EXISTS bot_config (
+    id integer PRIMARY KEY DEFAULT 1,
+    symbol text NOT NULL DEFAULT 'R_100',
+    strategy text NOT NULL DEFAULT 'confluence',
+    duration integer NOT NULL DEFAULT 5,
+    duration_unit text NOT NULL DEFAULT 't',
+    stake double precision NOT NULL DEFAULT 1,
+    max_stake double precision NOT NULL DEFAULT 5,
+    payout_rate double precision NOT NULL DEFAULT 0.95,
+    min_confidence integer NOT NULL DEFAULT 68,
+    cooldown_seconds integer NOT NULL DEFAULT 60,
+    max_trades_per_session integer NOT NULL DEFAULT 20,
+    take_profit double precision NOT NULL DEFAULT 10,
+    stop_loss double precision NOT NULL DEFAULT 10,
+    max_consecutive_losses integer NOT NULL DEFAULT 3,
+    martingale boolean NOT NULL DEFAULT false,
+    martingale_multiplier double precision NOT NULL DEFAULT 2,
+    max_martingale_steps integer NOT NULL DEFAULT 2,
+    max_open_trades integer NOT NULL DEFAULT 1,
+    auto_trade boolean NOT NULL DEFAULT true,
+    publish_signals boolean NOT NULL DEFAULT true,
+    live_armed boolean NOT NULL DEFAULT false,
+    active_account_id integer,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  sql`CREATE TABLE IF NOT EXISTS signals (
+    id serial PRIMARY KEY,
+    public_id text NOT NULL UNIQUE,
+    symbol text NOT NULL,
+    display_name text NOT NULL,
+    contract_type text NOT NULL,
+    duration integer NOT NULL,
+    duration_unit text NOT NULL DEFAULT 't',
+    confidence integer NOT NULL,
+    bias double precision NOT NULL DEFAULT 0,
+    entry_spot double precision NOT NULL,
+    exit_spot double precision,
+    entry_epoch bigint NOT NULL,
+    entry_time timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    status text NOT NULL DEFAULT 'pending',
+    source text NOT NULL DEFAULT 'bot',
+    summary text NOT NULL DEFAULT '',
+    analysis jsonb,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  sql`CREATE TABLE IF NOT EXISTS trades (
+    id serial PRIMARY KEY,
+    signal_id integer,
+    account_id integer,
+    mode text NOT NULL DEFAULT 'paper',
+    contract_id text,
+    proposal_id text,
+    symbol text NOT NULL,
+    contract_type text NOT NULL,
+    stake double precision NOT NULL,
+    entry_spot double precision,
+    exit_spot double precision,
+    entry_epoch bigint NOT NULL,
+    duration integer NOT NULL,
+    duration_unit text NOT NULL DEFAULT 't',
+    payout double precision,
+    profit double precision,
+    status text NOT NULL DEFAULT 'open',
+    confidence integer,
+    error text,
+    opened_at timestamptz NOT NULL DEFAULT now(),
+    settled_at timestamptz
+  )`,
+  sql`CREATE TABLE IF NOT EXISTS events (
+    id serial PRIMARY KEY,
+    level text NOT NULL DEFAULT 'info',
+    message text NOT NULL,
+    meta jsonb,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  sql`CREATE TABLE IF NOT EXISTS runtime (
+    id integer PRIMARY KEY DEFAULT 1,
+    running boolean NOT NULL DEFAULT false,
+    engine_mode text NOT NULL DEFAULT 'paper',
+    started_at timestamptz,
+    stop_reason text,
+    session_pnl double precision NOT NULL DEFAULT 0,
+    consecutive_losses integer NOT NULL DEFAULT 0,
+    wins integer NOT NULL DEFAULT 0,
+    losses integer NOT NULL DEFAULT 0,
+    trades_count integer NOT NULL DEFAULT 0,
+    day_key text NOT NULL DEFAULT '',
+    last_trade_at timestamptz,
+    last_signal_at timestamptz,
+    last_cycle_at timestamptz,
+    last_heartbeat timestamptz,
+    last_error text,
+    last_analysis jsonb,
+    last_price double precision,
+    feed_source text NOT NULL DEFAULT 'unknown',
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  sql`CREATE INDEX IF NOT EXISTS signals_symbol_idx ON signals (symbol)`,
+  sql`CREATE INDEX IF NOT EXISTS signals_status_idx ON signals (status)`,
+  sql`CREATE INDEX IF NOT EXISTS trades_status_idx ON trades (status)`,
+];
+
+const globalForSchema = globalThis as typeof globalThis & {
+  __pulsebotSchemaReady?: Promise<void>;
+};
+
+export function ensureSchema(): Promise<void> {
+  if (!globalForSchema.__pulsebotSchemaReady) {
+    globalForSchema.__pulsebotSchemaReady = (async () => {
+      for (const statement of STATEMENTS) {
+        await db.execute(statement);
+      }
+    })().catch((error) => {
+      globalForSchema.__pulsebotSchemaReady = undefined;
+      throw error;
+    });
+  }
+  return globalForSchema.__pulsebotSchemaReady;
+}

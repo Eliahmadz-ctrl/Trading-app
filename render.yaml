@@ -1,0 +1,34 @@
+# Render blueprint — creates a web service and a PostgreSQL database together.
+# 1. Push this repo to GitHub.
+# 2. Render dashboard → New → Blueprint → pick the repo.
+# 3. Set APP_SECRET (Render can generate one) and DERIV_APP_ID.
+services:
+  - type: web
+    name: pulsebot
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: pulsebot-db
+          property: connectionString
+      - key: APP_SECRET
+        generateValue: true
+      - key: DERIV_APP_ID
+        value: "1089"
+      - key: CRON_SECRET
+        generateValue: true
+
+databases:
+  - name: pulsebot-db
+    plan: basic-256mb
+    databaseName: pulsebot
+    user: pulsebot
