@@ -85,12 +85,49 @@ Engine calls: `authorize`, `balance`, `ticks_history`, `proposal`, `buy` (by pro
 The signal endpoints require no key. **There is no user authentication on `/api/bot`** — put the deployment behind
 your own auth/proxy before connecting a funded account you care about.
 
-## Notes on the live runner
+## The live feed (persistent Deriv stream)
 
-A server-side interval drives the engine every 6 seconds while the Node process is alive. It starts on the first
-dashboard/API visit and stops on process restart (state is persisted, so you can restart from the terminal). If
-Deriv's feed is unreachable from the host, the engine clearly labels a deterministic simulated feed and refuses
-funded execution.
+Market data comes from one long-lived Deriv WebSocket per market, held open for the life of the process
+(`src/lib/feed-hub.ts`). It is not a request/response poll:
+
+- on connect it seeds a rolling 320-tick buffer via `ticks_history`, then subscribes to `ticks` and receives
+  every tick as a push;
+- `R_100` — the engine's market — is **pinned**, so it streams continuously whether or not a browser is open;
+  other markets stream while the terminal is viewing them (reference counted, up to 6 sockets);
+- the socket is supervised: a 20 s `ping`/`pong` heartbeat, an 8 s watchdog that forces a reconnect when ticks
+  stop arriving, and exponential backoff with jitter (1 s → 30 s) on failure;
+- subscribers fire per tick, so the engine can advance a cycle the moment a fresh tick lands instead of waiting
+  out its interval;
+- the engine resumes automatically after a restart: the first page or API request re-opens the feed, restarts the
+  loop and continues from persisted state.
+
+Inspect it any time with `GET /api/feed` (or `?symbol=R_50`) — status, buffered ticks, ticks received, measured
+tick cadence, reconnect count, next retry and last error. `GET /api/health` includes `R_100`'s feed block.
+
+If the host cannot reach Deriv at all, the engine keeps retrying in the background and clearly labels a
+deterministic simulated tape (`source: "simulated"`, `runtime.feedSource`, and the terminal's feed badge); funded
+execution stays blocked until the real stream is live again.
+
+**Serverless caveat.** A persistent socket needs a process that stays up. On Vercel the function is frozen
+between requests, so the hub reconnects per invocation; use a long-running host (Render, Railway, Fly, Docker, a
+VPS) for an always-on feed.
+
+### Testing the feed without Deriv access
+
+`scripts/mock-deriv-feed.mjs` speaks the Deriv v3 subset (`ticks_history`, `ticks` + `subscribe`, `ping`) and is
+only for local verification — it fabricates prices and cannot authorise accounts:
+
+```bash
+node scripts/mock-deriv-feed.mjs     # ws://127.0.0.1:4001/websockets/v3
+# then, in .env:  DERIV_WS_URL=ws://127.0.0.1:4001/websockets/v3?app_id=1089
+```
+
+`DERIV_WS_URL` also points the app at a regional Deriv gateway if the public edge is blocked from your host.
+
+## Notes on the engine runner
+
+A server-side interval drives the engine every 6 seconds, and the pinned feed triggers an extra cycle as ticks
+arrive. It starts on the first page/API request and resumes state on restart.
 
 ## Stack
 

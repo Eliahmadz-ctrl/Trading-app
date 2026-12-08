@@ -6,6 +6,15 @@ const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
   serverExternalPackages: ["ws", "pg"],
+  // Preview/proxy hosts are not on Next's allowlist, which blocks HMR and dev
+  // assets when the app is opened through a tunnel or sandbox preview URL.
+  allowedDevOrigins: [
+    "*.e2b.app",
+    "*.arena.ai",
+    "*.vercel.app",
+    "localhost",
+    "127.0.0.1",
+  ],
   async headers() {
     return [
       {

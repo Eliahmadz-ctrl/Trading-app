@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { PriceChart, Gauge, Meter } from "@/components/charts";
 import { SignalCard, type SignalCardData } from "@/components/signal-card";
-import { getState } from "@/lib/bot";
+import { ensureRuntime, getState } from "@/lib/bot";
 import type { BotState } from "@/lib/types";
 import { MARKETS } from "@/lib/analysis";
 
@@ -88,6 +88,8 @@ function safeNumber(value: number, digits = 1): string {
 }
 
 export default async function HomePage() {
+  // Opening any public page keeps the Deriv socket and the engine alive.
+  ensureRuntime();
   let state: BotState | null = null;
   try {
     state = await getState();

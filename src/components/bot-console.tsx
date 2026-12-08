@@ -8,14 +8,37 @@ import type { BacktestResult, BotState, ConfigDTO } from "@/lib/types";
 import { EquityCurve, Gauge, Meter, PriceChart } from "@/components/charts";
 import { SignalCard } from "@/components/signal-card";
 
+type FeedHealthView = {
+  status: "idle" | "connecting" | "live" | "reconnecting" | "blocked";
+  buffered: number;
+  ticksReceived: number;
+  tickIntervalMs: number | null;
+  reconnects: number;
+  lastMessageAt: string | null;
+  error: string | null;
+};
+
 type MarketResponse = {
   ok: boolean;
   analysis?: Analysis;
   source?: string;
   feedError?: string | null;
+  feed?: FeedHealthView;
   ticks?: Tick[];
   error?: string;
 };
+
+/** Human label for the persistent feed's connection state. */
+function feedStatusLabel(feed: FeedHealthView | null, source: string | undefined): string {
+  if (feed?.status === "live") {
+    const cadence = feed.tickIntervalMs ? ` · ${(feed.tickIntervalMs / 1000).toFixed(1)}s` : "";
+    return `Live feed${cadence}`;
+  }
+  if (feed?.status === "connecting") return "Connecting…";
+  if (feed?.status === "reconnecting") return "Reconnecting…";
+  if (feed?.status === "blocked") return "Feed blocked";
+  return source === "deriv" ? "Live feed" : "Simulated feed";
+}
 
 type Toast = { kind: "ok" | "err"; text: string } | null;
 
@@ -43,6 +66,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
   const [state, setState] = useState<BotState>(initialState);
   const [market, setMarket] = useState<Analysis | null>(initialState.analysis);
   const [feedSource, setFeedSource] = useState<string>("deriv");
+  const [feedHealth, setFeedHealth] = useState<FeedHealthView | null>(null);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [viewSymbol, setViewSymbol] = useState<string>(initialState.config.symbol);
   const [tab, setTab] = useState<"signals" | "positions" | "activity" | "backtest">("signals");
@@ -73,6 +97,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
         setMarket(json.analysis);
         setFeedSource(json.source ?? "deriv");
         setFeedError(json.feedError ?? null);
+        setFeedHealth(json.feed ?? null);
       }
     } catch {
       setFeedError("Market feed is unreachable right now");
@@ -226,9 +251,29 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
           <div className="flex items-center gap-2">
             <span className="pill pill-lime">Trading terminal</span>
             <span className="pill">Deriv API v3</span>
-            <span className={`flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] ${feedSource === "deriv" ? "text-emerald-300" : "text-amber-300"}`}>
-              <span className={`live-dot h-1.5 w-1.5 rounded-full ${feedSource === "deriv" ? "bg-rise" : "bg-amber-400"}`} />
-              {feedSource === "deriv" ? "Live feed" : "Simulated feed"}
+            <span
+              className={`flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] ${
+                feedHealth?.status === "live"
+                  ? "text-emerald-300"
+                  : feedHealth?.status === "reconnecting" || feedHealth?.status === "connecting"
+                    ? "text-sky-300"
+                    : "text-amber-300"
+              }`}
+              title={feedHealth?.error ?? "Persistent Deriv WebSocket"}
+            >
+              <span
+                className={`live-dot h-1.5 w-1.5 rounded-full ${
+                  feedHealth?.status === "live"
+                    ? "bg-rise"
+                    : feedHealth?.status === "reconnecting" || feedHealth?.status === "connecting"
+                      ? "bg-sky-400"
+                      : "bg-amber-400"
+                }`}
+              />
+              {feedStatusLabel(feedHealth, feedSource)}
+              {feedHealth && feedHealth.reconnects > 0 && feedHealth.status === "live" && (
+                <span className="text-slate-500">· {feedHealth.reconnects}re</span>
+              )}
             </span>
           </div>
           <h1 className="mt-2 text-[26px] font-bold tracking-tight text-white sm:text-[30px]">Rise / Fall command desk</h1>
@@ -261,10 +306,13 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
         </div>
       </div>
 
-      {feedError && feedSource === "simulated" && (
-        <div className="mb-4 rounded-xl border border-amber-300/25 bg-amber-300/[0.06] px-4 py-2.5 text-[11.5px] text-amber-200/90">
-          Deriv&apos;s public feed could not be reached from this server, so the engine is labelling a simulated random-walk feed.
-          Signals remain fully functional and paper trades still settle locally — reconnect for live prices.
+      {feedSource === "simulated" && (
+        <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-amber-300/25 bg-amber-300/[0.06] px-4 py-2.5 text-[11.5px] text-amber-200/90">
+          <span>
+            Deriv&apos;s public feed is {feedHealth?.status === "reconnecting" ? "reconnecting" : "unreachable"} from this server, so the
+            engine is labelling a simulated random-walk feed. The socket keeps retrying with backoff — signals and paper trades stay functional meanwhile.
+          </span>
+          {feedHealth?.error && <span className="mono text-[10.5px] text-amber-300/70">· {feedHealth.error}</span>}
         </div>
       )}
 

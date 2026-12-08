@@ -3,6 +3,7 @@ import {
   armLive,
   connectAccount,
   ensureRuntime,
+  getFeedHealth,
   getState,
   removeAccount,
   resetSession,
@@ -22,7 +23,7 @@ export async function GET() {
   try {
     ensureRuntime();
     const state = await getState();
-    return NextResponse.json({ ok: true, state });
+    return NextResponse.json({ ok: true, state, feed: getFeedHealth() });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not read bot state";
     return NextResponse.json({ ok: false, error: message }, { status: 500 });

@@ -12,10 +12,20 @@ import type { Tick } from "@/lib/analysis";
  */
 
 const APP_ID = process.env.DERIV_APP_ID ?? "1089";
-const ENDPOINTS = [
+const DEFAULT_ENDPOINTS = [
   `wss://ws.derivws.com/websockets/v3?app_id=${APP_ID}&l=EN&brand=deriv`,
   `wss://ws.binaryws.com/websockets/v3?app_id=${APP_ID}&l=EN&brand=deriv`,
 ];
+
+/**
+ * Endpoints to try, in order. `DERIV_WS_URL` overrides them — used to point the
+ * feed at a local Deriv-protocol simulator during testing, or at a regional
+ * gateway if the public edge is blocked from a host.
+ */
+export function derivEndpoints(): string[] {
+  const override = process.env.DERIV_WS_URL?.trim();
+  return override ? [override] : DEFAULT_ENDPOINTS;
+}
 
 const REQUEST_TIMEOUT_MS = 9_000;
 const CONNECT_TIMEOUT_MS = 7_000;
@@ -51,7 +61,7 @@ export class DerivSession {
 
   static async open(): Promise<DerivSession> {
     let lastError: Error | null = null;
-    for (const endpoint of ENDPOINTS) {
+    for (const endpoint of derivEndpoints()) {
       try {
         const socket = await new Promise<WebSocket>((resolve, reject) => {
           const ws = new WebSocket(endpoint, { handshakeTimeout: CONNECT_TIMEOUT_MS });

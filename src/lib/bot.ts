@@ -12,6 +12,7 @@ import {
   type Tick,
 } from "@/lib/analysis";
 import { decryptToken, encryptToken, maskToken } from "@/lib/crypto";
+import { feedHub, type FeedHealth } from "@/lib/feed-hub";
 import {
   authorizeDerivToken,
   DerivError,
@@ -88,46 +89,72 @@ function utcDayKey(date = new Date()): string {
 /* Market data with graceful fallback                                 */
 /* ------------------------------------------------------------------ */
 
+/** How long a symbol may serve the labelled simulated tape before failing over. */
+const FEED_GRACE_MS = 4_000;
+
 export async function getMarket(symbol: string, force = false): Promise<MarketSnapshot> {
   const cache = marketCache();
   const cached = cache.get(symbol);
   if (!force && cached && Date.now() - cached.fetchedAt < MARKET_CACHE_MS) return cached;
 
-  const globals = globalThis as typeof globalThis & { __pulsebotFeedCooldownUntil?: number };
-  if ((globals.__pulsebotFeedCooldownUntil ?? 0) > Date.now()) {
-    if (cached?.source === "deriv") return cached;
+  // The persistent hub owns the Deriv connection. It is opened once and kept
+  // open, so this is a buffer read — not a request that can stall a cycle.
+  const hub = feedHub();
+  const health = hub.health(symbol) as FeedHealth;
+  if (health.status === "live" && health.buffered >= 60) {
     const snapshot: MarketSnapshot = {
-      ticks: simulatedTicks(symbol, 260),
-      source: "simulated",
+      ticks: hub.peek(symbol).slice(-260),
+      source: "deriv",
       fetchedAt: Date.now(),
-      error: cached?.error ?? "Deriv feed in cooldown",
+      error: null,
     };
     cache.set(symbol, snapshot);
     return snapshot;
   }
 
+  // First call for a symbol: give the socket a moment to seed before falling
+  // back, and hold the last good Deriv tape meanwhile instead of flapping.
+  const waitMs = cached?.source === "deriv" ? 0 : FEED_GRACE_MS;
   try {
-    const ticks = await fetchDerivTicks(symbol, 260);
-    if (ticks.length < 60) throw new DerivError("Deriv returned too few ticks", "thin_feed");
-    const snapshot: MarketSnapshot = { ticks, source: "deriv", fetchedAt: Date.now(), error: null };
-    cache.set(symbol, snapshot);
-    globals.__pulsebotFeedCooldownUntil = 0;
-    return snapshot;
+    hub.ensure(symbol);
+    if (waitMs > 0 && !hub.has(symbol)) {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+    const latest = hub.health(symbol) as FeedHealth;
+    if (latest.status === "live" && latest.buffered >= 60) {
+      const snapshot: MarketSnapshot = {
+        ticks: hub.peek(symbol).slice(-260),
+        source: "deriv",
+        fetchedAt: Date.now(),
+        error: null,
+      };
+      cache.set(symbol, snapshot);
+      return snapshot;
+    }
+    if (cached?.source === "deriv" && cached.ticks.length >= 60) {
+      // Mid-reconnect: keep serving the real tape rather than switching feeds.
+      return { ...cached, fetchedAt: Date.now() };
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Deriv feed unavailable";
-    // Circuit-break the unreachable feed so the engine keeps its cadence on the
-    // labelled fallback instead of stalling on every connection attempt.
-    globals.__pulsebotFeedCooldownUntil = Date.now() + 60_000;
-    const fallbackTicks = simulatedTicks(symbol, 260);
-    const snapshot: MarketSnapshot = {
-      ticks: fallbackTicks,
-      source: "simulated",
-      fetchedAt: Date.now(),
-      error: message,
-    };
-    cache.set(symbol, snapshot);
-    return snapshot;
+    console.warn("[feed] hub error", message);
   }
+
+  const latest = hub.health(symbol) as FeedHealth;
+  const fallbackTicks = simulatedTicks(symbol, 260);
+  const snapshot: MarketSnapshot = {
+    ticks: fallbackTicks,
+    source: "simulated",
+    fetchedAt: Date.now(),
+    error: latest.error ?? cached?.error ?? "Deriv feed reconnecting",
+  };
+  cache.set(symbol, snapshot);
+  return snapshot;
+}
+
+/** Live feed health for a symbol (or every symbol the hub is streaming). */
+export function getFeedHealth(symbol?: string) {
+  return feedHub().health(symbol);
 }
 
 export async function getAnalysisFor(symbol: string, config: BotConfig): Promise<{ analysis: Analysis; source: string }> {
@@ -340,11 +367,19 @@ async function evaluatePendingSignals(pending: Signal[], tickCache: Map<string, 
     const oldest = Math.min(...list.map((signal) => Number(signal.entryEpoch)));
     let ticks = tickCache.get(symbol);
     if (!ticks || ticks[0].epoch > oldest) {
-      try {
-        ticks = await fetchDerivTicksSince(symbol, oldest, 120);
-      } catch {
-        const market = await getMarket(symbol, true);
-        ticks = market.ticks;
+      // The persistent feed already holds these ticks — read them from the
+      // buffer instead of opening a second socket, and only reach for a
+      // backfill request if the buffer does not reach back far enough.
+      const buffered = feedHub().peek(symbol);
+      if (buffered.length > 0 && buffered[0].epoch <= oldest) {
+        ticks = buffered;
+      } else {
+        try {
+          ticks = await fetchDerivTicksSince(symbol, oldest, 120);
+        } catch {
+          const market = await getMarket(symbol, true);
+          ticks = market.ticks;
+        }
       }
       tickCache.set(symbol, ticks);
     }
@@ -704,8 +739,54 @@ export async function resetSession() {
   await logEvent("info", "Session counters reset");
 }
 
-export async function startLoop() {
+/** Markets the hub must always keep streaming, regardless of who is watching. */
+const PINNED_SYMBOLS = ["R_100"];
+
+/**
+ * Keeps a live Deriv stream open for the engine's market from process start
+ * until shutdown, and advances a cycle as soon as a fresh tick lands — the
+ * socket pushes, so the engine reacts in ~1 tick instead of waiting out its
+ * poll interval.
+ */
+export function ensureFeed() {
+  const hub = feedHub();
+  for (const symbol of PINNED_SYMBOLS) hub.ensure(symbol, { pinned: true });
+
+  const globals = globalThis as typeof globalThis & { __pulsebotFeedWired?: boolean };
+  if (globals.__pulsebotFeedWired) return;
+  globals.__pulsebotFeedWired = true;
+
+  let lastTickEpoch = 0;
+  let sinceLastCycle = 0;
+  for (const symbol of PINNED_SYMBOLS) {
+    hub.onTick(symbol, (_symbol, tick) => {
+      if (tick.epoch === lastTickEpoch) return;
+      lastTickEpoch = tick.epoch;
+      sinceLastCycle += 1;
+      // React on the first fresh tick, then every 3rd to stay within the
+      // cycle's own cooldowns (signal cooldown, trade cooldown).
+      if (sinceLastCycle < 3) return;
+      sinceLastCycle = 0;
+      const loop = loopState();
+      if (loop.inFlight) return;
+      loop.inFlight = true;
+      void (async () => {
+        try {
+          const { running } = await ensureRows();
+          if (running.running) await runCycle("auto");
+        } catch {
+          /* logged by the interval loop */
+        } finally {
+          loop.inFlight = false;
+        }
+      })();
+    });
+  }
+}
+
+export function startLoop() {
   const loop = loopState();
+  ensureFeed();
   if (loop.timer) return;
   loop.timer = setInterval(() => {
     void (async () => {
@@ -728,11 +809,26 @@ export async function startLoop() {
     })();
   }, ENGINE_INTERVAL_MS);
   if (typeof loop.timer.unref === "function") loop.timer.unref();
+  // Resume immediately after a restart if the engine was left running.
+  void (async () => {
+    if (loop.inFlight) return;
+    loop.inFlight = true;
+    try {
+      const { running } = await ensureRows();
+      if (running.running) await runCycle("auto");
+    } catch {
+      /* surfaced on the next interval tick */
+    } finally {
+      loop.inFlight = false;
+    }
+  })();
 }
 
 /** Called by API routes so the engine keeps cycling while the server is alive. */
 export function ensureRuntime() {
-  void startLoop();
+  // Synchronous: sets the interval before returning, so a freshly started
+  // process resumes trading on the first request instead of waiting for a tick.
+  startLoop();
 }
 
 /* ------------------------------------------------------------------ */
