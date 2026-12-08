@@ -200,7 +200,18 @@ export type FlowCookiePayload = {
 };
 
 function hmac(value: string): string {
-  const key = process.env.APP_SECRET || process.env.DATABASE_URL || "pulsebot-local-development-key";
+  // Same rule as src/lib/crypto.ts: a key must be configured, and there is no
+  // hardcoded fallback, because this one is committed to a public repository and
+  // would let anyone forge a flow cookie. Throwing is safe here: sealFlow is only
+  // called after the OAuth client id is known, which already requires env vars or
+  // a durable database.
+  const key = process.env.APP_SECRET || process.env.DATABASE_URL;
+  if (!key) {
+    throw new Error(
+      "APP_SECRET is not set, so the Deriv sign-in handshake cannot be signed. " +
+        "Set APP_SECRET to a long random string and redeploy.",
+    );
+  }
   return base64Url(crypto.createHmac("sha256", key).update(value).digest());
 }
 
