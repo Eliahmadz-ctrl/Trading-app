@@ -71,17 +71,22 @@ async function call<T = Json>(
 ): Promise<T> {
   if (!init.token) throw new DerivRestError("A Deriv API token is required", 401, "missing_token");
 
-  // A token is bound to the app it was issued under: prefer the account's own
-  // app id, fall back to the deployment default.
-  const appId = init.appId?.trim() || derivAppId();
-  if (!appId) throw new DerivError(DERIV_APP_ID_ERROR, "app_id_missing", 0);
+  // Three cases, and they are genuinely different:
+  //   appId === null        → OAuth. The token already identifies the app, so
+  //                           the header must be ABSENT. Sending a default here
+  //                           would attach an unrelated app id to a valid token.
+  //   appId === undefined   → caller has no opinion; use the deployment default.
+  //   appId === "..."       → a PAT, bound to that app id.
+  const explicit = init.appId === null;
+  const appId: string = explicit ? "" : (init.appId?.trim() || derivAppId() || "");
+  if (!explicit && !appId) throw new DerivError(DERIV_APP_ID_ERROR, "app_id_missing", 0);
 
   const headers: Record<string, string> = {
     Authorization: `Bearer ${init.token}`,
     Accept: "application/json",
-    // PATs must identify the application; OAuth access tokens already do.
-    "Deriv-App-ID": appId,
   };
+  // PATs must identify the application; OAuth access tokens already do.
+  if (!explicit) headers["Deriv-App-ID"] = appId;
   if (init.body !== undefined) headers["Content-Type"] = "application/json";
 
   let response: Response;

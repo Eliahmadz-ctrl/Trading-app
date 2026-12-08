@@ -105,6 +105,22 @@ createServer((req, res) => {
 
   // ---- v1 accounts API ---------------------------------------------------
   if (url.pathname === "/trading/v1/options/accounts") {
+    // Deriv's OAuth contracts need no app-id header, and a bogus one is a real
+    // failure mode: send it and Deriv can reject a perfectly valid token. So the
+    // mock refuses the header outright, exactly like the version of Deriv we
+    // never want to hit by accident.
+    const appIdHeader = req.headers["deriv-app-id"];
+    if (appIdHeader) {
+      return json(400, {
+        errors: [
+          {
+            status: 400,
+            code: "ValidationError",
+            message: "Deriv-App-ID must not be sent with an OAuth access token",
+          },
+        ],
+      });
+    }
     const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");
     if (!tokens.has(bearer)) {
       return json(401, { errors: [{ status: 401, code: "InvalidToken", message: "Access token is invalid or expired" }] });

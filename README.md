@@ -95,7 +95,8 @@ users whose Deriv plan cannot grant OAuth.
 A PAT is bound to the app it was created under: `Authorization: Bearer <token>` **plus** `Deriv-App-ID` must match,
 or Deriv answers `401 "Deriv-App-ID header is required for PAT tokens"` / `"Token was not created for app ..."`.
 The server therefore tries the configured app id and then Deriv's public id (`1089`), records which one accepted the
-token on the account, and reuses it. OAuth tokens need no app-id header at all.
+token on the account, and reuses it. OAuth tokens need no app-id header at all — the header is omitted entirely on
+that path, so a deployment-wide `DERIV_APP_ID` can never be attached to a valid OAuth token.
 
 1. Create a token with **Read + Trade** scope at `app.deriv.com/account/api-token`.
 2. Paste it in **Terminal -> Deriv accounts** and press **Test** to see exactly what Deriv says before anything is
