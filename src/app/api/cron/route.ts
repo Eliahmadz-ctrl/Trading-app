@@ -42,9 +42,9 @@ export async function GET(request: Request) {
     return NextResponse.json({
       ok: true,
       skipped: false,
-      symbol: result.analysis.symbol,
-      side: result.analysis.side,
-      confidence: result.analysis.confidence,
+      symbol: result.symbol,
+      side: result.analysis?.side ?? null,
+      confidence: result.analysis?.confidence ?? null,
       signalId: result.signalId,
       tradeId: result.tradeId,
       mode: result.mode,

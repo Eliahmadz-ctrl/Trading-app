@@ -7,7 +7,6 @@ import {
   analyzeTicks,
   displayNameFor,
   settleRiseFall,
-  simulatedTicks,
   type Analysis,
   type Tick,
 } from "@/lib/analysis";
@@ -42,7 +41,8 @@ const ENGINE_INTERVAL_MS = 6_000;
 
 type MarketSnapshot = {
   ticks: Tick[];
-  source: "deriv" | "simulated";
+  /** Only ever Deriv's real feed — this app does not fabricate prices. */
+  source: "deriv";
   fetchedAt: number;
   error: string | null;
 };
@@ -112,41 +112,40 @@ export async function getMarket(symbol: string, force = false): Promise<MarketSn
     return snapshot;
   }
 
-  // First call for a symbol: give the socket a moment to seed before falling
-  // back, and hold the last good Deriv tape meanwhile instead of flapping.
-  const waitMs = cached?.source === "deriv" ? 0 : FEED_GRACE_MS;
-  try {
-    hub.ensure(symbol);
-    if (waitMs > 0 && !hub.has(symbol)) {
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
-    }
-    const latest = hub.health(symbol) as FeedHealth;
-    if (latest.status === "live" && latest.buffered >= 60) {
-      const snapshot: MarketSnapshot = {
-        ticks: hub.peek(symbol).slice(-260),
-        source: "deriv",
-        fetchedAt: Date.now(),
-        error: null,
-      };
-      cache.set(symbol, snapshot);
-      return snapshot;
-    }
-    if (cached?.source === "deriv" && cached.ticks.length >= 60) {
-      // Mid-reconnect: keep serving the real tape rather than switching feeds.
-      return { ...cached, fetchedAt: Date.now() };
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Deriv feed unavailable";
-    console.warn("[feed] hub error", message);
+  // First call for a symbol: give the socket a moment to seed before giving up
+  // on this cycle, and hold the last good Deriv tape meanwhile.
+  const waitMs = cached && cached.ticks.length >= 60 ? 0 : FEED_GRACE_MS;
+  hub.ensure(symbol);
+  if (waitMs > 0 && !hub.has(symbol)) {
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
 
   const latest = hub.health(symbol) as FeedHealth;
-  const fallbackTicks = simulatedTicks(symbol, 260);
+  if (latest.status === "live" && latest.buffered >= 60) {
+    const snapshot: MarketSnapshot = {
+      ticks: hub.peek(symbol).slice(-260),
+      source: "deriv",
+      fetchedAt: Date.now(),
+      error: null,
+    };
+    cache.set(symbol, snapshot);
+    return snapshot;
+  }
+
+  if (cached && cached.ticks.length >= 60) {
+    // Mid-reconnect: keep serving the real tape rather than inventing one.
+    const snapshot: MarketSnapshot = { ...cached, fetchedAt: Date.now() };
+    cache.set(symbol, snapshot);
+    return snapshot;
+  }
+
+  // No live data at all. Return an empty tape so callers skip the cycle instead
+  // of trading on prices that do not exist.
   const snapshot: MarketSnapshot = {
-    ticks: fallbackTicks,
-    source: "simulated",
+    ticks: [],
+    source: "deriv",
     fetchedAt: Date.now(),
-    error: latest.error ?? cached?.error ?? "Deriv feed reconnecting",
+    error: latest.error ?? "Deriv feed is not connected yet",
   };
   cache.set(symbol, snapshot);
   return snapshot;
@@ -451,7 +450,9 @@ export async function createSignal(
 /* ------------------------------------------------------------------ */
 
 export type CycleResult = {
-  analysis: Analysis;
+  symbol: string;
+  /** Null when the cycle was skipped because no live Deriv tape existed. */
+  analysis: Analysis | null;
   source: string;
   signalId: string | null;
   tradeId: number | null;
@@ -487,6 +488,26 @@ async function executeCycle(trigger: "auto" | "manual" | "poll"): Promise<CycleR
 
   const market = await getMarket(config.symbol, trigger === "manual");
   tickCache.set(config.symbol, market.ticks);
+
+  // No live Deriv ticks (first boot or mid-reconnect). Skip the cycle rather
+  // than analyse a feed that does not exist — this app never invents prices.
+  if (market.ticks.length < 60) {
+    const reason = market.error ?? "Deriv feed is not connected";
+    await db
+      .update(runtime)
+      .set({ lastHeartbeat: new Date(), lastError: `Waiting for Deriv live feed: ${reason}`.slice(0, 240) })
+      .where(eq(runtime.id, 1));
+    return {
+      symbol: config.symbol,
+      analysis: null,
+      source: market.source,
+      signalId: null,
+      tradeId: null,
+      mode: stateBefore.engineMode,
+      gateReason: `No live feed yet (${reason})`,
+    };
+  }
+
   const analysis = analyzeTicks(market.ticks, {
     symbol: config.symbol,
     minConfidence: config.minConfidence,
@@ -669,6 +690,7 @@ async function executeCycle(trigger: "auto" | "manual" | "poll"): Promise<CycleR
   }
 
   return {
+    symbol: config.symbol,
     analysis,
     source: market.source,
     signalId: createdSignal?.publicId ?? null,
@@ -1072,6 +1094,7 @@ export async function bootstrapIfEmpty(): Promise<void> {
       const { config } = await ensureRows();
       const market = await getMarket(config.symbol, true);
       const ticks = market.ticks;
+      if (ticks.length < 120) return; // wait for the live tape before seeding
       const duration = config.duration;
       const liveAnalysis = analyzeTicks(ticks, {
         symbol: config.symbol,

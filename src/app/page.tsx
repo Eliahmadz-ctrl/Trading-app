@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { PriceChart, Gauge, Meter } from "@/components/charts";
 import { SignalCard, type SignalCardData } from "@/components/signal-card";
+import { LiveTape, LiveStatusLine } from "@/components/live-tape";
 import { ensureRuntime, getState } from "@/lib/bot";
 import type { BotState } from "@/lib/types";
 import { MARKETS } from "@/lib/analysis";
@@ -150,12 +151,7 @@ export default async function HomePage() {
                   </div>
                 ))}
               </div>
-              <p className="mt-5 flex items-center gap-2 text-[11px] text-slate-500">
-                <span className={`h-1.5 w-1.5 rounded-full ${state?.runtime.feedSource === "simulated" ? "bg-amber-400" : "bg-rise"}`} />
-                {state?.runtime.feedSource === "simulated"
-                  ? "Public Deriv feed unreachable from this node — engine running on labelled simulated ticks"
-                  : "Engine heartbeat live · public Deriv feed connected"}
-              </p>
+              <LiveStatusLine />
             </div>
 
             <div className="relative">
@@ -345,57 +341,7 @@ export default async function HomePage() {
             </div>
           </div>
 
-          <div className="card overflow-hidden">
-            <div className="flex items-center justify-between border-b border-white/8 px-4 py-3">
-              <div className="flex items-center gap-2">
-                <span className="h-2.5 w-2.5 rounded-full bg-fall/70" />
-                <span className="h-2.5 w-2.5 rounded-full bg-amber-400/70" />
-                <span className="h-2.5 w-2.5 rounded-full bg-rise/70" />
-                <span className="ml-2 text-[11px] text-slate-500">pulsebot · live engine feed</span>
-              </div>
-              <span className="pill pill-lime !px-2 !py-0.5 !text-[8.5px]">{state?.runtime.feedSource === "simulated" ? "simulated" : "live"}</span>
-            </div>
-            <div className="p-4">
-              {ticks.length > 2 ? (
-                <PriceChart ticks={ticks} analysis={analysis} height={210} />
-              ) : (
-                <div className="grid h-[210px] place-items-center rounded-xl border border-white/8 bg-black/25 text-center">
-                  <div>
-                    <p className="text-[25px]">📈</p>
-                    <p className="mt-2 text-[12px] text-slate-400">Live chart initialises on first terminal visit</p>
-                    <Link href="/dashboard" className="mt-1 inline-block text-[11px] text-lime hover:underline">Start the engine →</Link>
-                  </div>
-                </div>
-              )}
-              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {[
-                  ["Fast EMA", analysis ? analysis.indicators.emaFast.toFixed(2) : "—"],
-                  ["Slow EMA", analysis ? analysis.indicators.emaSlow.toFixed(2) : "—"],
-                  ["Tick run", analysis ? `${analysis.indicators.tickRun}` : "—"],
-                  ["ATR %", analysis ? `${analysis.indicators.atrPct.toFixed(3)}%` : "—"],
-                ].map(([label, value]) => (
-                  <div key={label} className="rounded-lg border border-white/7 bg-black/25 px-2.5 py-2">
-                    <p className="text-[8.5px] uppercase tracking-[0.1em] text-slate-500">{label}</p>
-                    <p className="mono mt-0.5 text-[11px] text-slate-200">{value}</p>
-                  </div>
-                ))}
-              </div>
-              <div className="mt-3 space-y-1.5">
-                {(analysis?.checks ?? []).slice(0, 6).map((check) => (
-                  <div key={check.key} className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="flex items-center gap-2 text-slate-400">
-                      <span className={`grid h-3.5 w-3.5 place-items-center rounded-full text-[8px] ${check.passed ? "bg-rise/20 text-rise" : "bg-white/8 text-slate-500"}`}>
-                        {check.passed ? "✓" : "·"}
-                      </span>
-                      {check.label}
-                    </span>
-                    <span className={`mono text-[10px] ${check.passed ? "text-slate-300" : "text-slate-600"}`}>{check.value}</span>
-                  </div>
-                ))}
-                {!analysis && <p className="py-3 text-center text-[11.5px] text-slate-500">Checklist loads from the engine on the terminal.</p>}
-              </div>
-            </div>
-          </div>
+          <LiveTape minConfidence={state?.config.minConfidence ?? 68} duration={state?.config.duration ?? 5} />
         </div>
       </section>
 

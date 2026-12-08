@@ -159,32 +159,6 @@ function lastRun(values: number[]): number {
   return run;
 }
 
-/**
- * Deterministic fallback feed used only when the public Deriv feed cannot be
- * reached. Prices follow a seeded random walk; the UI labels the source so a
- * simulated quote can never be mistaken for a live market.
- */
-export function simulatedTicks(symbol: string, count = 240): Tick[] {
-  const meta = MARKETS[symbol] ?? MARKETS.R_100;
-  const step = meta.tickSeconds;
-  const nowTick = Math.floor(Date.now() / 1000 / step);
-  const phase = (symbol.length % 7) * 0.9;
-  const ticks: Tick[] = [];
-  for (let i = count - 1; i >= 0; i -= 1) {
-    // Each absolute tick index maps to a fixed quote, so history is stable and
-    // new ticks genuinely arrive as the clock advances.
-    const n = nowTick - i;
-    const wave =
-      0.0112 * Math.sin(n / 31.7 + phase) +
-      0.0061 * Math.sin(n / 12.3 + 1.7 + phase) +
-      0.0029 * Math.sin(n / 4.7 + 0.4) +
-      0.0013 * Math.sin(n / 1.7 + 2.2);
-    const quote = meta.base * (1 + wave);
-    ticks.push({ epoch: n * step, quote: round(quote, 4) });
-  }
-  return ticks;
-}
-
 export function analyzeTicks(ticks: Tick[], options: Omit<EngineOptions, "duration"> & { duration?: number }): Analysis {
   const clean = ticks.filter((t) => Number.isFinite(t.quote)).sort((a, b) => a.epoch - b.epoch);
   const quotes = clean.map((t) => t.quote);

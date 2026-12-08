@@ -5,7 +5,7 @@ const nextConfig: NextConfig = {
   // server with `node server.js`.
   output: "standalone",
   poweredByHeader: false,
-  serverExternalPackages: ["ws", "pg"],
+  serverExternalPackages: ["ws", "pg", "@electric-sql/pglite"],
   // Preview/proxy hosts are not on Next's allowlist, which blocks HMR and dev
   // assets when the app is opened through a tunnel or sandbox preview URL.
   allowedDevOrigins: [

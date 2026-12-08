@@ -127,6 +127,11 @@ const STATEMENTS = [
   sql`CREATE INDEX IF NOT EXISTS trades_status_idx ON trades (status)`,
 ];
 
+/** DDL statements, exposed so non-Postgres drivers (PGlite) can replay them. */
+export function buildBootstrapStatements() {
+  return STATEMENTS;
+}
+
 const globalForSchema = globalThis as typeof globalThis & {
   __pulsebotSchemaReady?: Promise<void>;
 };
@@ -134,6 +139,7 @@ const globalForSchema = globalThis as typeof globalThis & {
 export function ensureSchema(): Promise<void> {
   if (!globalForSchema.__pulsebotSchemaReady) {
     globalForSchema.__pulsebotSchemaReady = (async () => {
+      // Identical path for PostgreSQL and the embedded PostgreSQL (PGlite).
       for (const statement of STATEMENTS) {
         await db.execute(statement);
       }

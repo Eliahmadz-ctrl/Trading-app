@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLiveSymbol } from "@/lib/deriv-stream";
 import type { Analysis, Tick } from "@/lib/analysis";
 import { MARKETS } from "@/lib/analysis";
 import type { BacktestResult, BotState, ConfigDTO } from "@/lib/types";
@@ -9,7 +10,7 @@ import { EquityCurve, Gauge, Meter, PriceChart } from "@/components/charts";
 import { SignalCard } from "@/components/signal-card";
 
 type FeedHealthView = {
-  status: "idle" | "connecting" | "live" | "reconnecting" | "blocked";
+  status: "idle" | "connecting" | "live" | "reconnecting" | "offline" | "blocked";
   buffered: number;
   ticksReceived: number;
   tickIntervalMs: number | null;
@@ -28,16 +29,16 @@ type MarketResponse = {
   error?: string;
 };
 
-/** Human label for the persistent feed's connection state. */
-function feedStatusLabel(feed: FeedHealthView | null, source: string | undefined): string {
+/** Human label for the live Deriv stream's state. */
+function feedStatusLabel(feed: FeedHealthView | null): string {
   if (feed?.status === "live") {
     const cadence = feed.tickIntervalMs ? ` · ${(feed.tickIntervalMs / 1000).toFixed(1)}s` : "";
-    return `Live feed${cadence}`;
+    return `Live deriv feed${cadence}`;
   }
   if (feed?.status === "connecting") return "Connecting…";
   if (feed?.status === "reconnecting") return "Reconnecting…";
-  if (feed?.status === "blocked") return "Feed blocked";
-  return source === "deriv" ? "Live feed" : "Simulated feed";
+  if (feed?.status === "offline") return "Offline";
+  return "Deriv feed";
 }
 
 type Toast = { kind: "ok" | "err"; text: string } | null;
@@ -64,10 +65,6 @@ function statusPill(status: string) {
 
 export function BotConsole({ initialState }: { initialState: BotState }) {
   const [state, setState] = useState<BotState>(initialState);
-  const [market, setMarket] = useState<Analysis | null>(initialState.analysis);
-  const [feedSource, setFeedSource] = useState<string>("deriv");
-  const [feedHealth, setFeedHealth] = useState<FeedHealthView | null>(null);
-  const [feedError, setFeedError] = useState<string | null>(null);
   const [viewSymbol, setViewSymbol] = useState<string>(initialState.config.symbol);
   const [tab, setTab] = useState<"signals" | "positions" | "activity" | "backtest">("signals");
   const [busy, setBusy] = useState<string | null>(null);
@@ -89,20 +86,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
     }
   }, []);
 
-  const loadMarket = useCallback(async (symbol: string) => {
-    try {
-      const response = await fetch(`/api/market?symbol=${symbol}&count=240`, { cache: "no-store" });
-      const json = (await response.json()) as MarketResponse;
-      if (json.ok && json.analysis) {
-        setMarket(json.analysis);
-        setFeedSource(json.source ?? "deriv");
-        setFeedError(json.feedError ?? null);
-        setFeedHealth(json.feed ?? null);
-      }
-    } catch {
-      setFeedError("Market feed is unreachable right now");
-    }
-  }, []);
+
 
   useEffect(() => {
     const kickoff = setTimeout(() => void refresh(), 0);
@@ -113,14 +97,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
     };
   }, [refresh]);
 
-  useEffect(() => {
-    const kickoff = setTimeout(() => void loadMarket(viewSymbol), 0);
-    const timer = setInterval(() => void loadMarket(viewSymbol), 4_000);
-    return () => {
-      clearTimeout(kickoff);
-      clearInterval(timer);
-    };
-  }, [loadMarket, viewSymbol]);
+
 
   useEffect(() => {
     if (!toast) return;
@@ -140,7 +117,6 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
         const json = (await response.json()) as { ok: boolean; message?: string; error?: string; state?: BotState };
         if (json.state) setState(json.state);
         setToast({ kind: json.ok ? "ok" : "err", text: json.ok ? json.message ?? "Done" : json.error ?? "Action failed" });
-        if (json.ok) await loadMarket(viewSymbol);
         return json.ok;
       } catch {
         setToast({ kind: "err", text: "Network error — could not reach the engine" });
@@ -149,10 +125,32 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
         setBusy(null);
       }
     },
-    [loadMarket, viewSymbol],
+    [],
   );
 
   const config = state.config;
+
+  // Live market data comes straight from Deriv in this browser tab, so the
+  // tape, chart and verdict keep moving even on a serverless deployment.
+  const live = useLiveSymbol(viewSymbol, {
+    minConfidence: config.minConfidence,
+    duration: config.duration,
+    payoutRate: config.payoutRate,
+  });
+  const market: Analysis | null = live.analysis ?? null;
+  const feedHealth: FeedHealthView = useMemo(
+    () => ({
+      status: live.status,
+      buffered: live.ticks.length,
+      ticksReceived: live.ticksReceived,
+      tickIntervalMs: live.cadence,
+      reconnects: live.reconnects,
+      lastMessageAt: live.lastTickEpoch ? new Date(live.lastTickEpoch * 1000).toISOString() : null,
+      error: live.error,
+    }),
+    [live.status, live.ticks.length, live.ticksReceived, live.cadence, live.reconnects, live.lastTickEpoch, live.error],
+  );
+
   const value = <K extends keyof ConfigDTO>(key: K): ConfigDTO[K] =>
     (form[key] !== undefined ? form[key] : config[key]) as ConfigDTO[K];
   const setValue = <K extends keyof ConfigDTO>(key: K, next: ConfigDTO[K]) => setForm((prev) => ({ ...prev, [key]: next }));
@@ -169,7 +167,6 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
     setViewSymbol(symbol);
     setForm((prev) => ({ ...prev, symbol }));
     await call("config", { config: { ...form, symbol } });
-    await loadMarket(symbol);
   };
 
   const activeAccount = state.activeAccount;
@@ -270,7 +267,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
                       : "bg-amber-400"
                 }`}
               />
-              {feedStatusLabel(feedHealth, feedSource)}
+              {feedStatusLabel(feedHealth)}
               {feedHealth && feedHealth.reconnects > 0 && feedHealth.status === "live" && (
                 <span className="text-slate-500">· {feedHealth.reconnects}re</span>
               )}
@@ -306,13 +303,14 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
         </div>
       </div>
 
-      {feedSource === "simulated" && (
-        <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-amber-300/25 bg-amber-300/[0.06] px-4 py-2.5 text-[11.5px] text-amber-200/90">
+      {(feedHealth.status === "connecting" || feedHealth.status === "reconnecting" || feedHealth.status === "offline") && (
+        <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-sky-300/25 bg-sky-300/[0.06] px-4 py-2.5 text-[11.5px] text-sky-200/90">
           <span>
-            Deriv&apos;s public feed is {feedHealth?.status === "reconnecting" ? "reconnecting" : "unreachable"} from this server, so the
-            engine is labelling a simulated random-walk feed. The socket keeps retrying with backoff — signals and paper trades stay functional meanwhile.
+            {feedHealth.status === "connecting"
+              ? "Opening the live Deriv WebSocket for this tab…"
+              : "Deriv's live feed dropped — reconnecting with backoff. Prices resume automatically."}
           </span>
-          {feedHealth?.error && <span className="mono text-[10.5px] text-amber-300/70">· {feedHealth.error}</span>}
+          {feedHealth.error && <span className="mono text-[10.5px] text-sky-300/70">· {feedHealth.error}</span>}
         </div>
       )}
 
@@ -395,7 +393,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
             </div>
           </div>
           <div className="mt-3 rounded-xl border border-white/6 bg-black/25 p-2">
-            <PriceChart ticks={market?.ticks ?? []} analysis={market} height={280} />
+            <PriceChart ticks={live.ticks.slice(-240)} analysis={market} height={280} />
           </div>
           <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
             <MicroStat label="Regime" value={market?.regime ?? "—"} />
