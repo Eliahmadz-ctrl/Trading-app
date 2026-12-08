@@ -46,8 +46,13 @@ just point `DATABASE_URL` at it and skip `dev:db`.
 instructions, environment variables, the serverless cron setup and a post-deploy checklist.
 
 `DATABASE_URL` is read from `.env`. Set `APP_SECRET` (the AES-256-GCM key material that encrypts stored Deriv tokens
-and OAuth app secrets) before connecting anything real. `DERIV_REDIRECT_URI` pins the OAuth callback; when unset it is
-derived from the request origin. `DERIV_APP_ID` only matters for the PAT fallback.
+and OAuth app secrets) before connecting anything real. `DERIV_CLIENT_ID` / `DERIV_CLIENT_SECRET` pin the OAuth app
+identity so every instance has it; `DERIV_REDIRECT_URI` pins the callback, derived from the request origin when unset.
+`DERIV_APP_ID` only matters for the PAT fallback.
+
+Without `DATABASE_URL` the app falls back to an embedded in-memory PostgreSQL. Everything runs — live tape, signals,
+paper trading — but stored authorisations do not survive an instance recycling, and `/api/health` says
+`"durable": false` rather than pretending otherwise.
 
 ## Connecting Deriv
 
@@ -70,6 +75,7 @@ How the flow is kept safe:
 | --- | --- |
 | PKCE | 43-character verifier + `S256` challenge, generated per attempt |
 | CSRF / replay | random `state`, single-use, 15-minute TTL, consumed before the code is exchanged |
+| Cold starts | the handshake also travels as an HMAC-signed `httpOnly` cookie, so a callback that lands on a *different* serverless instance still completes — and a tampered cookie is refused |
 | Token custody | exchanged server-side, stored AES-256-GCM encrypted in `oauth_tokens`, never in a URL or the browser |
 | Expiry | Deriv issues **no refresh token**. The panel shows the expiry time, and an expired grant yields a plain "sign in again" message - never a silent failure or a pretend connection |
 | Revocation | **Disconnect** revokes the grant on our side; revoke the app on Deriv to invalidate the token itself |

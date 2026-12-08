@@ -99,8 +99,6 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
     }
   }, []);
 
-
-
   useEffect(() => {
     const kickoff = setTimeout(() => void refresh(), 0);
     const timer = setInterval(() => void refresh(), 5_000);
@@ -109,8 +107,6 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
       clearInterval(timer);
     };
   }, [refresh]);
-
-
 
   useEffect(() => {
     if (!toast) return;
@@ -155,6 +151,36 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
     },
     [],
   );
+
+  // The OAuth callback lands back here with ?oauth=connected|error. Report what
+  // happened, then strip the flag so a refresh does not replay the message.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get("oauth");
+    if (!result) return;
+    const reason = params.get("reason");
+    const lifetime = params.get("expires");
+    // Deferred like the refresh kickoff above: state updates belong outside the
+    // synchronous effect body.
+    setTimeout(() => {
+      if (result === "connected") {
+        setToast({
+          kind: "ok",
+          text: `Deriv authorisation stored${lifetime && lifetime !== "unknown" ? ` · valid for ${lifetime}` : ""}`,
+        });
+        void call("connect_oauth");
+      } else {
+        setToast({ kind: "err", text: "Deriv sign-in did not complete", detail: reason ?? "No reason was returned." });
+      }
+    }, 0);
+    params.delete("oauth");
+    params.delete("reason");
+    params.delete("expires");
+    const query = params.toString();
+    window.history.replaceState({}, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+    // `call` is stable (useCallback with no deps); run this once on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const config = state.config;
 
@@ -846,6 +872,20 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
               {oauth?.redirectUri && (
                 <p className="mt-1 break-all text-[9.5px] leading-relaxed text-slate-500">
                   Redirect URI registered with Deriv: <span className="mono text-slate-400">{oauth.redirectUri}</span>
+                </p>
+              )}
+              {oauth && !oauth.durableStorage && (
+                <p className="mt-1 text-[9.5px] leading-relaxed text-amber-300/90">
+                  This deployment has no durable database (embedded, in-memory Postgres). Market data and the paper
+                  engine work, but a stored authorisation is lost when the instance recycles. Set{" "}
+                  <span className="mono">DATABASE_URL</span> to keep it.
+                </p>
+              )}
+              {oauth && !oauth.credentialsFromEnv && oauth.configured && (
+                <p className="mt-1 text-[9.5px] leading-relaxed text-slate-500">
+                  Using the app credentials registered from this dashboard. Setting{" "}
+                  <span className="mono">DERIV_CLIENT_ID</span> / <span className="mono">DERIV_CLIENT_SECRET</span> makes
+                  them available to every instance.
                 </p>
               )}
               <div className="mt-2 flex gap-2">

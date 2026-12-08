@@ -22,6 +22,10 @@ export async function GET() {
       ok: true,
       db: "up",
       dbKind: databaseKind,
+      // PGlite lives inside the function instance: fine for a demo, not durable.
+      // Anything that must survive a cold start (a login handshake, a token) needs
+      // a real DATABASE_URL.
+      durable: databaseKind === "postgres",
       schema: "ready",
       tables: tableCount,
       engine: "pulsebot",

@@ -11,6 +11,7 @@ Two runtime variables matter:
 | --- | --- | --- |
 | `DATABASE_URL` | yes | PostgreSQL connection string |
 | `APP_SECRET` | strongly recommended | AES-256-GCM key material for stored Deriv tokens |
+| `DERIV_CLIENT_ID` / `DERIV_CLIENT_SECRET` | recommended for OAuth | your registered app's credentials, so **every instance** has them. Without these the app registers itself from the dashboard into the database, which is fine on a single long-lived server but not on a serverless host that starts cold instances. The secret is read from env only; it is never sent to the browser. |
 | `DERIV_REDIRECT_URI` | recommended for OAuth | must match the redirect URI registered for your Deriv app, e.g. `https://<host>/api/deriv/oauth/callback`. If unset it is derived from the incoming request origin. |
 | `DERIV_APP_ID` | only for PAT auth | sent as the `Deriv-App-ID` header. A Personal Access Token is bound to the app it was created under — the header must match or Deriv returns `401`. Register your own app at `developers.deriv.com` (or use `1089`). Never fabricated: if unset, the app says so. Each connected account stores the app id that accepted it. **OAuth tokens do not use it.** |
 | `CRON_SECRET` | optional | protects `/api/cron` so only your scheduler advances the engine |
@@ -32,12 +33,12 @@ Two runtime variables matter:
 4. Add environment variables for Production (and Preview):
    - `DATABASE_URL`
    - `APP_SECRET` (e.g. `openssl rand -hex 32`)
+   - `DERIV_CLIENT_ID` / `DERIV_CLIENT_SECRET` (from `developers.deriv.com`)
    - `DERIV_REDIRECT_URI=https://<project>.vercel.app/api/deriv/oauth/callback`
    - `CRON_SECRET` (e.g. `openssl rand -hex 24`)
 5. Deploy, then open `https://<project>.vercel.app/api/health` — expect `schema: ready`.
 6. Register a Deriv app at `developers.deriv.com` with that exact redirect URI, then open
-   `https://<project>.vercel.app/dashboard`, expand **Sign in with Deriv**, enter the client id + secret, and approve.
-   Press **Start paper engine**.
+   `https://<project>.vercel.app/dashboard`, expand **Sign in with Deriv**, and approve. Press **Start paper engine**.
 
 **Serverless note.** Vercel has no long-lived process, so the six-second in-process loop does not run there.
 `vercel.json` already registers a cron hitting `/api/cron` every minute; it advances exactly the same engine
@@ -111,6 +112,7 @@ The image uses Next.js standalone output (`node server.js`), runs as a non-root 
 | --- | --- |
 | `schema: error` / 500 on `/api/health` | Bad `DATABASE_URL`, missing `sslmode=require`, or the DB is paused. |
 | OAuth: "redirect_uri_mismatch" / `invalid_request` on the callback | The redirect URI registered on `developers.deriv.com` must match **exactly** — scheme, host, path. Set `DERIV_REDIRECT_URI` to the same string; the dashboard panel displays the value the server uses. |
+| `/api/health` says `durable: false` (`dbKind: "pglite"`) | No `DATABASE_URL`. The embedded database lives inside a function instance, so a stored authorisation disappears on a cold start and `/api/health` reports it. Market data, paper trading and the charts still work. Add a real Postgres URL (Neon/Supabase free tier) for anything that must persist. |
 | OAuth: the grant stops working after an hour or two | Expected. Deriv issues no refresh token, so the access token expires. `oauth_status` reports `expired` and the panel asks you to sign in again. |
 | OAuth: `invalid_client` on the token exchange | The stored client id/secret pair was rejected — re-register the app from the dashboard with the correct secret. |
 | PAT: `Deriv-App-ID header is required for PAT tokens` | `DERIV_APP_ID` is not set on the deployment. Add it and redeploy. |

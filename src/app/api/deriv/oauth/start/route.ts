@@ -1,13 +1,25 @@
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { eq, lt } from "drizzle-orm";
 import { db } from "@/db";
 import { ensureSchema } from "@/db/bootstrap";
 import { derivApps, oauthFlows } from "@/db/schema";
 import { decryptToken, encryptToken } from "@/lib/crypto";
-import { buildAuthorizeUrl, createPkce, createState, DEFAULT_SCOPES, resolveRedirectUri } from "@/lib/deriv-oauth";
+import {
+  buildAuthorizeUrl,
+  createPkce,
+  createState,
+  DEFAULT_SCOPES,
+  envClientCredentials,
+  FLOW_COOKIE,
+  resolveRedirectUri,
+  sealFlow,
+} from "@/lib/deriv-oauth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+
+/** A handshake older than this is refused — the verifier is useless by then. */
+const FLOW_TTL_MS = 15 * 60_000;
 
 /**
  * GET /api/deriv/oauth/start — begin the OAuth 2.0 sign-in.
@@ -33,8 +45,9 @@ export async function GET(request: Request) {
   const suppliedScopes = url.searchParams.get("scopes")?.trim() ?? "";
 
   const [stored] = await db.select().from(derivApps).orderBy(derivApps.id).limit(1);
-  const clientId = suppliedId || stored?.clientId || process.env.DERIV_CLIENT_ID?.trim() || "";
-  const clientSecret = suppliedSecret || (stored ? decryptToken(stored.clientSecret) : "");
+  const fromEnv = envClientCredentials();
+  const clientId = suppliedId || fromEnv?.clientId || stored?.clientId || "";
+  const clientSecret = suppliedSecret || fromEnv?.clientSecret || (stored ? decryptToken(stored.clientSecret) : "");
   const redirectUri = suppliedRedirect || stored?.redirectUri || resolveRedirectUri(request.url);
   const scopes = suppliedScopes || stored?.scopes || DEFAULT_SCOPES;
 
@@ -65,7 +78,8 @@ export async function GET(request: Request) {
     );
   }
 
-  // Persist the application so later sign-ins need nothing in the URL.
+  // Persist the application so later sign-ins need nothing in the URL. Credentials
+  // from env are already durable, so only a dashboard registration is written.
   if (suppliedId && suppliedSecret) {
     if (stored) {
       await db
@@ -100,7 +114,7 @@ export async function GET(request: Request) {
   });
 
   // Housekeeping: abandoned flows must not accumulate indefinitely.
-  await db.delete(oauthFlows).where(eq(oauthFlows.usedAt, oauthFlows.usedAt)).catch(() => undefined);
+  await db.delete(oauthFlows).where(lt(oauthFlows.createdAt, new Date(Date.now() - FLOW_TTL_MS))).catch(() => undefined);
 
   const authorizeUrl = buildAuthorizeUrl({
     clientId,
@@ -111,5 +125,23 @@ export async function GET(request: Request) {
   });
 
   void codeChallengeMethod;
-  return NextResponse.redirect(authorizeUrl, { status: 302 });
+
+  // The callback may land on a different instance (serverless), so the sealed
+  // handshake travels with the browser as well. The DB row stays as a
+  // single-use audit record; the cookie is what makes the flow instance-safe.
+  const response = NextResponse.redirect(authorizeUrl, { status: 302 });
+  response.cookies.set(FLOW_COOKIE, sealFlow({
+    state,
+    codeVerifier,
+    clientId,
+    redirectUri,
+    exp: Date.now() + FLOW_TTL_MS,
+  }), {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: new URL(request.url).protocol === "https:" || request.headers.get("x-forwarded-proto") === "https",
+    path: "/api/deriv/oauth",
+    maxAge: Math.floor(FLOW_TTL_MS / 1000),
+  });
+  return response;
 }

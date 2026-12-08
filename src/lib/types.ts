@@ -146,4 +146,8 @@ export type OAuthStatusDTO = {
   status: "ready" | "missing" | "expired";
   expiresAt: string | null;
   message: string | null;
+  /** Client credentials come from env, so every instance has them. */
+  credentialsFromEnv: boolean;
+  /** False on the in-memory embedded database: a cold start loses stored tokens. */
+  durableStorage: boolean;
 };

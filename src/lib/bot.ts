@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { db } from "@/db";
+import { databaseKind, db } from "@/db";
 import { ensureSchema } from "@/db/bootstrap";
 import { accounts, botConfig, events, oauthTokens, runtime, signals, trades } from "@/db/schema";
 import type { Account, BotConfig, Runtime, Signal, Trade } from "@/db/schema";
@@ -30,6 +30,7 @@ import { DerivError, explainDerivFailure, derivAppId } from "@/lib/deriv-auth";
 import { resolveDerivAccounts } from "@/lib/deriv-accounts";
 import { currentOAuthToken, resolveOAuthAccounts, revokeOAuthGrant } from "@/lib/deriv-oauth-accounts";
 import { derivApps } from "@/db/schema";
+import { DEFAULT_SCOPES, envClientCredentials } from "@/lib/deriv-oauth";
 import type {
   AccountDTO,
   BacktestResult,
@@ -1034,14 +1035,20 @@ export async function connectAccount(rawToken: string, label?: string): Promise<
 export async function oauthStatus() {
   const state = await currentOAuthToken();
   const [app] = await db.select().from(derivApps).orderBy(derivApps.id).limit(1);
+  const fromEnv = envClientCredentials();
+  // Env credentials count as configured: they are how a serverless deployment
+  // keeps the app identity across instances.
+  const clientId = fromEnv?.clientId ?? app?.clientId ?? null;
   return {
-    configured: Boolean(app),
-    clientId: app?.clientId ?? null,
-    redirectUri: app?.redirectUri ?? null,
-    scopes: app?.scopes ?? null,
+    configured: Boolean(clientId),
+    clientId,
+    redirectUri: app?.redirectUri ?? process.env.DERIV_REDIRECT_URI?.trim() ?? null,
+    scopes: app?.scopes ?? DEFAULT_SCOPES,
     status: state.status,
     expiresAt: state.status === "ready" ? state.expiresAt?.toISOString() ?? null : null,
     message: state.status === "ready" ? null : state.message,
+    credentialsFromEnv: Boolean(fromEnv),
+    durableStorage: databaseKind === "postgres",
   };
 }
 

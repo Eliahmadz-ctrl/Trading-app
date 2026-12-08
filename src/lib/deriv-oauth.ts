@@ -161,3 +161,68 @@ export function resolveRedirectUri(requestUrl: string): string {
   const proto = url.protocol.replace(":", "");
   return `${proto}://${url.host}/api/deriv/oauth/callback`;
 }
+
+/**
+ * Client credentials for the registered app.
+ *
+ * `DERIV_CLIENT_ID` / `DERIV_CLIENT_SECRET` win over whatever was stored from
+ * the dashboard. On a serverless host that matters: the stored copy lives in the
+ * database, and a cold instance may not see it. Env vars are part of the deploy
+ * itself, so every instance always has them.
+ */
+export function envClientCredentials(): { clientId: string; clientSecret: string } | null {
+  const clientId = process.env.DERIV_CLIENT_ID?.trim() ?? "";
+  const clientSecret = process.env.DERIV_CLIENT_SECRET?.trim() ?? "";
+  return clientId && clientSecret ? { clientId, clientSecret } : null;
+}
+
+/** Name of the short-lived cookie that carries the in-flight PKCE handshake. */
+export const FLOW_COOKIE = "deriv_oauth_flow";
+
+export type FlowCookiePayload = {
+  state: string;
+  codeVerifier: string;
+  clientId: string;
+  redirectUri: string;
+  /** Unix ms after which the handshake is refused. */
+  exp: number;
+};
+
+function hmac(value: string): string {
+  const key = process.env.APP_SECRET || process.env.DATABASE_URL || "pulsebot-local-development-key";
+  return base64Url(crypto.createHmac("sha256", key).update(value).digest());
+}
+
+/**
+ * Seal the handshake into an opaque string (`payload.signature`).
+ *
+ * The PKCE verifier has to survive the round trip to Deriv, and on a serverless
+ * host the request that starts the flow and the one that receives the callback
+ * can land on different instances. A signed cookie carries it without trusting
+ * the browser: the signature is HMAC-SHA256 over the payload, so a tampered
+ * verifier or state is rejected before it is ever used.
+ */
+export function sealFlow(payload: FlowCookiePayload): string {
+  const body = base64Url(Buffer.from(JSON.stringify(payload), "utf8"));
+  return `${body}.${hmac(body)}`;
+}
+
+export function openFlow(sealed: string | undefined | null): FlowCookiePayload | null {
+  if (!sealed) return null;
+  const [body, signature] = sealed.split(".");
+  if (!body || !signature) return null;
+  const expected = hmac(body);
+  // Constant-time compare; lengths differ only if the input was corrupted.
+  const a = Buffer.from(signature);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  let parsed: FlowCookiePayload;
+  try {
+    parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as FlowCookiePayload;
+  } catch {
+    return null;
+  }
+  if (!parsed.state || !parsed.codeVerifier || !parsed.clientId) return null;
+  if (typeof parsed.exp !== "number" || parsed.exp <= Date.now()) return null;
+  return parsed;
+}
