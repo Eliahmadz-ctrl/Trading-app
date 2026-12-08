@@ -3,7 +3,6 @@ import { PriceChart, Gauge, Meter } from "@/components/charts";
 import { SignalCard, type SignalCardData } from "@/components/signal-card";
 import { LiveTape, LiveStatusLine } from "@/components/live-tape";
 import { ensureRuntime, getState } from "@/lib/bot";
-import { withDeadline } from "@/lib/deadline";
 import type { BotState } from "@/lib/types";
 import { MARKETS } from "@/lib/analysis";
 
@@ -92,12 +91,9 @@ function safeNumber(value: number, digits = 1): string {
 export default async function HomePage() {
   // Opening any public page keeps the Deriv socket and the engine alive.
   ensureRuntime();
-  // Never let a slow cold database hold the HTML hostage: after this many ms the
-  // shell renders with a pending state and the client fetches real data. An
-  // endless spinner is the worst possible failure for a landing page.
   let state: BotState | null = null;
   try {
-    state = await withDeadline(getState(), 2_500);
+    state = await getState();
   } catch {
     state = null;
   }

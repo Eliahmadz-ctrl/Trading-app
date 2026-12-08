@@ -1,29 +1,18 @@
 import Link from "next/link";
 import { BotConsole } from "@/components/bot-console";
 import { ensureRuntime, getState } from "@/lib/bot";
-import { pendingState, type BotState } from "@/lib/types";
-import { DeadlineExceeded, withDeadline } from "@/lib/deadline";
+import type { BotState } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 type LoadResult = { state: BotState | null; error: string | null };
 
-/**
- * Loads the terminal state without constructing JSX inside try/catch.
- *
- * Bounded on purpose: the console hydrates and immediately polls /api/bot, so a
- * cold database that has not answered yet must not hold the page hostage. The
- * timeout path renders the real UI with a pending state rather than an error,
- * because "not ready yet" is not a failure.
- */
+/** Loads the terminal state without constructing JSX inside try/catch. */
 async function loadTerminal(): Promise<LoadResult> {
   try {
-    return { state: await withDeadline(getState(), 2_500), error: null };
+    return { state: await getState(), error: null };
   } catch (error) {
-    if (error instanceof DeadlineExceeded) {
-      return { state: pendingState(), error: null };
-    }
     return {
       state: null,
       error: error instanceof Error ? error.message : "The database is not reachable",
