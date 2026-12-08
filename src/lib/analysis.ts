@@ -277,6 +277,27 @@ export function analyzeTicks(ticks: Tick[], options: Omit<EngineOptions, "durati
   const agreement = checks.filter(
     (check) => check.passed && check.key !== "volatility" && Math.sign(check.bias) === Math.sign(biasScore),
   ).length;
+/**
+ * Why the engine declined. There are five separate gates and only one of them is
+ * a confidence threshold, so naming the wrong one (as this used to) sends people
+ * tuning the wrong setting — it read "confidence 91% below the 68% gate".
+ */
+function abstainReason(input: {
+  confidence: number;
+  minConfidence: number;
+  volatilityOk: boolean;
+  neutralZone: boolean;
+  agreement: number;
+}): string {
+  if (!input.volatilityOk) return "volatility regime is compressed or spiking, which the engine skips";
+  if (input.neutralZone) return "no clear direction — bias is inside the neutral band";
+  if (input.agreement < 3) return `only ${input.agreement} of the filters agree, which is short of the 3 required`;
+  if (input.confidence < input.minConfidence) {
+    return `confidence ${input.confidence}% is below the ${input.minConfidence}% gate`;
+  }
+  return "not every required filter passed";
+}
+
   const conflicts = checks.filter(
     (check) => check.passed && check.key !== "volatility" && check.bias !== 0 && Math.sign(check.bias) !== Math.sign(biasScore),
   ).length;
@@ -299,7 +320,13 @@ export function analyzeTicks(ticks: Tick[], options: Omit<EngineOptions, "durati
     ? `${actionSide === "RISE" ? "Rise" : "Fall"} confluence on ${displayNameFor(options.symbol)} — ${
         checks.filter((c) => c.passed).length
       }/${checks.length} filters passed, bias ${round(biasScore * 100, 0)}%.`
-    : `No qualified ${displayNameFor(options.symbol)} entry — ${regime} tape, confidence ${confidence}% below the ${options.minConfidence}% gate.`;
+    : `No qualified ${displayNameFor(options.symbol)} entry — ${abstainReason({
+        confidence,
+        minConfidence: options.minConfidence,
+        volatilityOk,
+        neutralZone,
+        agreement,
+      })}.`;
 
   return {
     symbol: options.symbol,

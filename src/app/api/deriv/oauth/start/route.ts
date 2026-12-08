@@ -147,9 +147,17 @@ function escapeHtml(value: string): string {
  * not look like a browser error page, and it shows the exact redirect URI to
  * paste into Deriv — by far the most common thing to get wrong.
  */
-function setupPage(input: { redirectUri: string; scopes: string }): string {
+function setupPage(input: { redirectUri: string; scopes: string; clientId?: string | null; configured?: boolean }): string {
   const redirect = escapeHtml(input.redirectUri);
   const scopes = escapeHtml(input.scopes);
+  const clientId = escapeHtml(input.clientId ?? "");
+  // If an App ID is already registered but leftover ?params forced this page,
+  // say so — otherwise it looks like setup was never saved.
+  const notice = clientId
+    ? `<div class="card ok"><p>An App ID is already registered: <span class="mono">${clientId}</span>.
+        This page appeared because the link carried setup parameters. Start the sign-in below, or just open
+        <a href="/api/deriv/oauth/start">/api/deriv/oauth/start</a> with no parameters.</p></div>`
+    : "";
   return `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -178,10 +186,13 @@ function setupPage(input: { redirectUri: string; scopes: string }): string {
   .note { font-size:12px; color:#7d8b85; margin-top:12px; }
   .warn { border-color:rgba(251,191,36,.28); background:rgba(251,191,36,.06); }
   .warn p { margin:0; font-size:13px; color:#fcd34d; }
+  .ok { border-color:rgba(159,240,122,.28); background:rgba(159,240,122,.06); }
+  .ok p { margin:0; font-size:13px; color:#b7f79c; }
 </style></head>
 <body><main>
   <h1>One setup step before Deriv sign-in</h1>
   <p class="sub">This app has no registered Deriv OAuth client yet. It takes about two minutes, once.</p>
+  ${notice}
 
   <div class="card">
     <h2>1 · Register the app</h2>
