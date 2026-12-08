@@ -85,6 +85,9 @@ Engine calls: `authorize`, `balance`, `ticks_history`, `proposal`, `buy` (by pro
 The signal endpoints require no key. **There is no user authentication on `/api/bot`** — put the deployment behind
 your own auth/proxy before connecting a funded account you care about.
 
+> Deep dive: [DERIV-LIVE-FEED.md](./DERIV-LIVE-FEED.md) — endpoints, protocol, keep-alive, reconnect,
+> browser-vs-server trade-offs and the trading calls, with the sources behind each rule.
+
 ## The live feed (persistent Deriv stream)
 
 Market data comes from one long-lived Deriv WebSocket per market, held open for the life of the process
