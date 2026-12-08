@@ -795,7 +795,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
                 type="password"
                 value={token}
                 onChange={(event) => setToken(event.target.value)}
-                placeholder="pat_… or your v3 API token"
+                placeholder="Your Deriv API token (PAT)"
                 className="field mono !text-[11.5px]"
                 autoComplete="off"
               />
@@ -815,8 +815,9 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
                 <a href="https://app.deriv.com/account/api-token" target="_blank" rel="noreferrer" className="text-lime hover:underline">
                   app.deriv.com/account/api-token
                 </a>{" "}
-                with <span className="text-slate-300">Read</span> + <span className="text-slate-300">Trade</span>. A token belongs to one account, so add your
-                demo token and your real token separately. Tokens are AES-encrypted at rest and never returned to the browser.
+                with <span className="text-slate-300">Read</span> + <span className="text-slate-300">Trade</span>. Deriv issues tokens per
+                login, and one token can expose several accounts — Pulsebot lists them and connects a demo account when you have one.
+                Tokens are AES-encrypted at rest and never returned to the browser.
               </p>
             </div>
           </div>

@@ -171,8 +171,8 @@ export default function StrategyPage() {
           <div>
             <h2 className="text-[26px] font-bold tracking-tight text-white">5 · Connecting Deriv accounts</h2>
             <p className="mt-1 max-w-2xl text-[12.5px] text-slate-500">
-              Pulsebot talks to Deriv&apos;s WebSocket v3 API. Public market data needs no authorisation; orders need a token for
-              the exact account you want to trade.
+              Pulsebot talks to Deriv&apos;s Options API v1. Public market data needs no authorisation at all; orders are
+              placed on a per-account socket minted from your token, so the token never leaves this server.
             </p>
           </div>
           <a href="https://app.deriv.com/account/api-token" target="_blank" rel="noreferrer" className="btn btn-ghost text-[12px]">Create a Deriv token →</a>
@@ -212,19 +212,21 @@ export default function StrategyPage() {
             <h3 className="section-title">Calls used by the engine</h3>
             <pre className="mt-3 overflow-x-auto rounded-lg border border-white/8 bg-black/50 p-3 text-[10.5px] leading-relaxed text-slate-300">
 {`// market data (public)
+// public gateway — no auth, no OTP
 { ticks_history: "R_100", style: "ticks", count: 260, end: "latest" }
+{ ticks: "R_100", subscribe: 1 }
 
-// authorise (token, demo or real account)
-{ authorize: "YOUR_TOKEN" }
+// authenticated socket: mint the URL with your Bearer token, then connect
+// POST /trading/v1/options/accounts/{accountId}/otp  →  { data: { url } }
 { balance: 1 }
 
-// price the contract
+// price the contract (v1 field name: underlying_symbol)
 { proposal: 1, amount: 1, basis: "stake",
   contract_type: "CALL" | "PUT", currency: "USD",
-  duration: 5, duration_unit: "t", symbol: "R_100" }
+  duration: 5, duration_unit: "t", underlying_symbol: "R_100" }
 
-// execute with the proposal id (never request twice)
-{ buy: "PROPOSAL_ID", price: 1.02 }
+// execute at the quoted ask, by proposal id (never request twice)
+{ buy: "PROPOSAL_ID", price: ASK_PRICE }
 
 // follow the position to settlement
 { proposal_open_contract: 1, contract_id: 123456789 }`}
@@ -240,10 +242,10 @@ export default function StrategyPage() {
               <li>If a purchase response is lost, the bot does not re-send a parameter-based buy. It buys by proposal ID, which Deriv cannot execute twice.</li>
             </ul>
             <p className="mt-3 rounded-lg border border-white/8 bg-black/25 px-3 py-2 text-[10.5px] leading-relaxed text-slate-500">
-              If you migrate to Deriv&apos;s newer REST + OTP flow, request an authenticated socket with{" "}
-              <span className="font-mono text-slate-300">POST /trading/v1/options/accounts/&#123;accountId&#125;/otp</span> and connect to the
-              returned demo or real URL. OTPs are single-use and expire in 120 seconds. The v3 endpoints used here remain the
-              simplest path for account-scoped trading.
+              Trading uses Deriv&apos;s OTP flow: this server requests an authenticated socket with{" "}
+              <span className="font-mono text-slate-300">POST /trading/v1/options/accounts/&#123;accountId&#125;/otp</span> using your token as a
+              Bearer credential, then connects to the returned demo or real URL. OTPs are single-use and short-lived, and the
+              token itself is never sent to the browser. Market data uses the separate public gateway, which needs no credentials.
             </p>
           </div>
         </div>

@@ -81,7 +81,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                   <div className="mt-4 flex flex-wrap gap-2 text-[11px] text-slate-500">
                     <span className="pill">Next.js</span>
                     <span className="pill">PostgreSQL</span>
-                    <span className="pill">Deriv WebSocket v3</span>
+                    <span className="pill">Deriv Options API v1</span>
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-x-12 gap-y-2 text-[13px] text-slate-400 sm:grid-cols-3">

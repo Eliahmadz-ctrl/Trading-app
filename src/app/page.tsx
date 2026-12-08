@@ -118,7 +118,7 @@ export default async function HomePage() {
                   Deriv rise / fall intelligence
                 </span>
                 <span className="pill">Paper-first</span>
-                <span className="pill">WebSocket v3</span>
+                <span className="pill">Options API v1</span>
               </div>
               <h1 className="mt-5 text-[40px] font-bold leading-[1.02] tracking-[-0.035em] text-white sm:text-[56px] lg:text-[62px]">
                 Trade the tick.
