@@ -167,6 +167,41 @@ your own auth/proxy before connecting a funded account you care about.
 > Deep dive: [DERIV-LIVE-FEED.md](./DERIV-LIVE-FEED.md) — endpoints, protocol, keep-alive, reconnect,
 > browser-vs-server trade-offs and the trading calls, with the sources behind each rule.
 
+## Strategies
+
+The desk runs more than one strategy, and they are kept on separate pages because
+they are decided by different things and need different evidence. A direction
+strategy is scored on win rate against a break-even implied by its payout; a
+barrier strategy is scored on modelled probability against the price the venue
+quotes for a specific barrier. Sharing one screen meant one measure was always
+being read as the other.
+
+| Page | Strategy | Decided by | Contracts |
+| --- | --- | --- | --- |
+| `/dashboard` | Rise / Fall | direction | `CALL`, `PUT` |
+| `/strategies/touch` | Touch / No Touch | volatility | `ONETOUCH`, `NOTOUCH` |
+| `/strategies/contracts` | Contract catalogue (reference) | pricing | all 36 |
+
+`/strategies` is the hub and lists every registered strategy with its premise and
+an honest statement of what the evidence supports.
+
+### Adding a strategy
+
+`src/lib/strategies.ts` is the registry. It is the single source of truth for the
+header navigation, the strategy hub, and the tab switcher on each strategy page.
+Adding an entry there and a page under `src/app/strategies/<id>/` is the whole
+change — there is no second list to keep in sync.
+
+Each entry carries a `status` of `live` or `research`. The distinction is
+load-bearing: it stops "we support N strategies" from quietly meaning "N ideas,
+none of which has a proven edge". A research entry is listed as a study, not
+offered as an option.
+
+`npx tsx scripts/verify-strategies.ts` asserts that every entry has a premise, an
+evidence line, unique ids and hrefs, and that the page file it points at actually
+exists on disk. It also checks the UI reads the registry rather than hardcoding
+names, and that the terminal no longer embeds the barrier panels.
+
 ## Which contracts can carry an edge
 
 `src/lib/contracts.ts` classifies every `contract_type` Deriv offers and, where the

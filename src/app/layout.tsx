@@ -39,6 +39,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                 <Link className="rounded-lg px-3 py-1.5 transition hover:bg-white/5 hover:text-white" href="/dashboard">
                   Terminal
                 </Link>
+                <Link className="rounded-lg px-3 py-1.5 transition hover:bg-white/5 hover:text-white" href="/strategies">
+                  Strategies
+                </Link>
                 <Link className="rounded-lg px-3 py-1.5 transition hover:bg-white/5 hover:text-white" href="/signals">
                   Signals
                 </Link>

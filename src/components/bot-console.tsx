@@ -3,9 +3,6 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ExpectancyLedger } from "@/components/expectancy-ledger";
-import { ContractCatalogue } from "@/components/contract-catalogue";
-import { TouchAnalyser } from "@/components/touch-analyser";
-import { TouchBot } from "@/components/touch-bot";
 import { useLiveSymbol } from "@/lib/deriv-stream";
 import type { Analysis, Tick } from "@/lib/analysis";
 import { MARKETS } from "@/lib/analysis";
@@ -1092,9 +1089,18 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
       {/* Measured evidence, directly under the by-symbol table that invites the
           opposite reading: that a win rate alone means something. */}
       <ExpectancyLedger buckets={state.ledger ?? []} />
-          <ContractCatalogue />
-          <TouchAnalyser />
-          <TouchBot accounts={state.accounts} />
+
+      {/* Barrier and pricing strategies have their own pages. Keeping them here
+          meant a direction engine and a volatility engine sharing one screen,
+          each inviting the other's evidence to be misread. */}
+      <p className="mt-4 rounded-2xl border border-white/8 bg-ink-850/60 p-3.5 text-[11.5px] leading-relaxed text-slate-400">
+        This terminal runs one strategy: Rise / Fall, judged on direction.{" "}
+        <a className="font-semibold text-lime hover:underline" href="/strategies">
+          Other strategies
+        </a>{" "}
+        — Touch / No Touch (barrier) and the contract catalogue (pricing) — have their own pages, because they are
+        decided by volatility and price rather than by direction.
+      </p>
     </div>
   );
 }

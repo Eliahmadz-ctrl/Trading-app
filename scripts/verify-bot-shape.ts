@@ -47,9 +47,12 @@ check("panel does not fetch /api/bot", /fetch\(\s*"\/api\/bot"/.test(panel), fal
 check("panel takes accounts as a prop", /export function TouchBot\(\{\s*accounts/.test(panel), true);
 check("panel sends an explicit accountId", /accountId:\s*effectiveAccountId/.test(panel), true);
 
-// And the console must pass them.
+// And the page that renders the panel must pass them, from state.accounts.
+// The panel lives on its own strategy route now, not in the terminal console.
+const page = readFileSync(new URL("../src/app/strategies/touch/page.tsx", import.meta.url), "utf8");
+check("strategy page passes accounts", /<TouchBot accounts=\{state\?\.accounts \?\? \[\]\}/.test(page), true);
 const console_ = readFileSync(new URL("../src/components/bot-console.tsx", import.meta.url), "utf8");
-check("console passes accounts", /<TouchBot accounts=\{state\.accounts\}/.test(console_), true);
+check("console no longer embeds the panel", /<TouchBot/.test(console_), false);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);
