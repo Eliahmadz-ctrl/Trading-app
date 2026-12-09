@@ -1,11 +1,42 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { MicroStat, Rail, StatCard } from "@/components/desk-widgets";
+import { Gauge } from "@/components/charts";
+import { MicroStat, Rail, StatCard, ToggleRow } from "@/components/desk-widgets";
 import { useNow } from "@/lib/use-now";
 import type { CompoundDesk } from "@/lib/compound-engine";
 
+type CompoundConfigShape = CompoundDesk["config"];
+
 type EngineMode = "paper" | "demo" | "live";
+
+type PreflightStep = { id: string; label: string; ok: boolean; detail: string };
+type PreflightResult = { mode: string; ok: boolean; failed: string | null; summary: string; steps: PreflightStep[] };
+
+type Measurement = {
+  ok: boolean;
+  spot: number | null;
+  volatility: { perTickPct: number; samples: number; tickSeconds: number } | null;
+  breakEven: number | null;
+  decision:
+    | {
+        action: "trade";
+        reason: string;
+        plan: {
+          contractType: string;
+          barrier: number;
+          distancePct: number;
+          modelledProbability: number;
+          breakEven: number;
+          clearance: number;
+          payoutRate: number;
+        };
+      }
+    | { action: "skip"; reason: string }
+    | null;
+  quoted: { touch: number; notouch: number } | null;
+  error: string | null;
+};
 
 /**
  * The compounding ladder — the second bot, on the same Touch page.
@@ -21,9 +52,27 @@ type EngineMode = "paper" | "demo" | "live";
  * itself: every rung, its stake, and the fact — stated plainly, not implied — that
  * losing at a grown rung costs the principal and not the grown stake.
  */
-export function CompoundDesk({ initial }: { initial: CompoundDesk }) {
+export function CompoundDesk({
+  initial,
+  initialMeasurement = null,
+}: {
+  initial: CompoundDesk;
+  /**
+   * The first measurement, made during the server render.
+   *
+   * Measuring on the client instead would mount the desk with an empty verdict
+   * and then flip it a second later — and on a slow feed it would show "no
+   * measurement" while the server had already answered. Passing it in makes the
+   * first paint the honest one.
+   */
+  initialMeasurement?: Measurement | null;
+}) {
   const [desk, setDesk] = useState<CompoundDesk>(initial);
   const [busy, setBusy] = useState<string | null>(null);
+  const [measurement, setMeasurement] = useState<Measurement | null>(initialMeasurement);
+  const [preflight, setPreflight] = useState<PreflightResult | null>(null);
+  const [preflightError, setPreflightError] = useState<string | null>(null);
+  const [form, setForm] = useState<Partial<CompoundConfigShape>>({});
   const [toast, setToast] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
   const now = useNow();
 
@@ -47,11 +96,17 @@ export function CompoundDesk({ initial }: { initial: CompoundDesk }) {
         });
         const json = (await res.json()) as { ok?: boolean; desk?: CompoundDesk; error?: string; cycle?: { reason?: string } };
         if (json.desk) setDesk(json.desk);
-        if (!json.ok) setToast({ kind: "bad", text: json.error ?? "The command failed" });
-        else if (action === "cycle") setToast({ kind: "ok", text: json.cycle?.reason ?? "Cycle ran" });
+        if (!json.ok) {
+          setToast({ kind: "bad", text: json.error ?? "The command failed" });
+          return false;
+        }
+        if (action === "cycle") setToast({ kind: "ok", text: json.cycle?.reason ?? "Cycle ran" });
+        else if (action === "config") setToast({ kind: "ok", text: "Settings saved" });
         else setToast({ kind: "ok", text: `${action} — done` });
+        return true;
       } catch {
         setToast({ kind: "bad", text: "Could not reach the server" });
+        return false;
       } finally {
         setBusy(null);
       }
@@ -66,6 +121,45 @@ export function CompoundDesk({ initial }: { initial: CompoundDesk }) {
       if (json.desk) setDesk(json.desk);
     } catch {
       /* the poll is best-effort; a stale card is better than a blank one */
+    }
+  }, []);
+
+  const runPreflight = useCallback(async (mode: EngineMode) => {
+    setBusy("preflight");
+    setPreflightError(null);
+    try {
+      const res = await fetch("/api/touch/compound", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "preflight", mode: mode === "live" ? "live" : "demo" }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        error?: string;
+        preflight?: PreflightResult;
+        desk?: CompoundDesk;
+      };
+      if (json.desk) setDesk(json.desk);
+      if (json.preflight) setPreflight(json.preflight);
+      else setPreflightError(json.error ?? "The check could not run.");
+    } catch {
+      setPreflightError("Could not reach the server to run the check.");
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
+  const measure = useCallback(async () => {
+    setBusy("measure");
+    try {
+      const res = await fetch("/api/touch/compound?tick=0&measure=1", { cache: "no-store" });
+      const json = (await res.json()) as { measurement?: Measurement; desk?: CompoundDesk };
+      if (json.desk) setDesk(json.desk);
+      if (json.measurement) setMeasurement(json.measurement);
+    } catch {
+      /* the card keeps its last measurement rather than blanking */
+    } finally {
+      setBusy(null);
     }
   }, []);
 
@@ -194,6 +288,66 @@ export function CompoundDesk({ initial }: { initial: CompoundDesk }) {
         />
       </div>
 
+      {/* live verdict — the same question the Touch desk answers, priced at the
+          rung's own stake. A ladder that compounds into an unprofitable rung is
+          still a losing ladder, so the economics belong on screen. */}
+      <div className="mt-5 rounded-2xl border border-white/8 bg-ink-850/50 p-4">
+        <div className="flex flex-wrap items-start gap-5">
+          <Gauge
+            value={measurement?.decision?.action === "trade" ? Math.round(measurement.decision.plan.modelledProbability * 100) : 0}
+            size={104}
+            label="Win %"
+          />
+          <div className="min-w-[240px] flex-1">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">Live verdict</p>
+            {measurement === null ? (
+              <p className="mt-1 text-[12.5px] text-slate-500">Measuring the market at the current rung…</p>
+            ) : !measurement.ok ? (
+              <p className="mt-1 text-[12.5px] text-amber-200">
+                No measurement — {measurement.error ?? "Deriv did not answer"}. The ladder will not invent a probability.
+              </p>
+            ) : measurement.decision?.action === "trade" ? (
+              <>
+                <p className="mt-1 text-[15px] font-bold text-lime">
+                  {measurement.decision.plan.contractType === "ONETOUCH" ? "TOUCH" : "NO TOUCH"}
+                  <span className="ml-2 text-[11px] font-medium text-slate-400">
+                    {measurement.decision.plan.distancePct.toFixed(3)}% from spot
+                  </span>
+                </p>
+                <p className="mt-1 text-[11.5px] leading-relaxed text-slate-400">
+                  Models {(measurement.decision.plan.modelledProbability * 100).toFixed(1)}% against a{" "}
+                  {(measurement.decision.plan.breakEven * 100).toFixed(1)}% break-even — clearance{" "}
+                  {(measurement.decision.plan.clearance * 100).toFixed(1)} points. Barrier{" "}
+                  {measurement.decision.plan.barrier.toFixed(3)} · spot {measurement.spot?.toFixed(3) ?? "—"}.
+                </p>
+              </>
+            ) : (
+              <p className="mt-1 text-[12.5px] leading-relaxed text-amber-200">
+                {measurement.decision?.reason ?? "No qualifying barrier on this cycle."}
+              </p>
+            )}
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {measurement?.volatility && (
+                <span className="pill">{measurement.volatility.perTickPct.toFixed(4)}%/tick</span>
+              )}
+              {measurement?.quoted && (
+                <span className="pill">
+                  quoted {measurement.quoted.touch}T / {measurement.quoted.notouch}NT
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => void measure()}
+                disabled={busy !== null}
+                className="pill hover:text-white"
+              >
+                {busy === "measure" ? "Measuring…" : "Re-measure"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* stop reason */}
       {state.stopReason && !running && (
         <p
@@ -290,6 +444,99 @@ export function CompoundDesk({ initial }: { initial: CompoundDesk }) {
                 {activeAccount.label} · ${(activeAccount.balance ?? 0).toFixed(2)} · {activeAccount.accountType}
               </p>
             )}
+            {shownMode !== "paper" && (
+              <button
+                type="button"
+                onClick={() => void runPreflight(shownMode)}
+                disabled={busy !== null}
+                className="btn btn-ghost mt-2.5 w-full !py-1.5 text-[11px]"
+              >
+                {busy === "preflight" ? "Checking…" : `Check ${shownMode} connection`}
+              </button>
+            )}
+            {preflightError && (
+              <p className="mt-2 rounded-lg bg-fall/8 px-2 py-1.5 text-[10.5px] text-rose-200">{preflightError}</p>
+            )}
+            {preflight && (
+              <div
+                className={`mt-2 rounded-lg px-2.5 py-2 ${
+                  preflight.ok ? "bg-lime/[0.06] text-emerald-200" : "bg-amber-300/8 text-amber-200"
+                }`}
+              >
+                <p className="text-[10.5px] font-semibold leading-relaxed">{preflight.summary}</p>
+                <ul className="mt-1.5 space-y-0.5">
+                  {preflight.steps.map((step) => (
+                    <li key={step.id} className="text-[10px] leading-relaxed">
+                      <span className={step.ok ? "text-emerald-300" : "text-rose-300"}>{step.ok ? "\u2713" : "\u2717"}</span>{" "}
+                      <span className={step.ok ? "text-slate-400" : "text-amber-100"}>{step.label}</span>
+                      {!step.ok && <span className="text-amber-200/80"> — {step.detail}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          {/* config — the ladder's own numbers. Editing these while a run is open
+              would change the stake underneath an entry already placed, so the
+              editor is read-only while the ladder is running. */}
+          <div className="rounded-2xl border border-white/8 bg-ink-850/50 p-4">
+            <div className="flex items-baseline justify-between">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">Ladder settings</p>
+              {running && <span className="text-[9.5px] text-amber-200">stop to edit</span>}
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              {([
+                ["principal", "Principal $", 0.35, 1000, 0.05],
+                ["entries", "Entries", 1, 50, 1],
+                ["maxFailedAttempts", "Failed attempts", 1, 50, 1],
+                ["durationMinutes", "Duration (min)", 1, 60, 1],
+                ["minClearance", "Min clearance", 0, 0.5, 0.005],
+                ["cooldownSeconds", "Cooldown (s)", 0, 3600, 5],
+              ] as const).map(([key, label, min, max, step]) => (
+                <label key={key} className="block">
+                  <span className="block text-[9px] uppercase tracking-[0.1em] text-slate-500">{label}</span>
+                  <input
+                    type="number"
+                    min={min}
+                    max={max}
+                    step={step}
+                    disabled={running || busy !== null}
+                    value={form[key] ?? (config[key] as number)}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, [key]: e.target.value === "" ? undefined : Number(e.target.value) }))
+                    }
+                    className="mono mt-0.5 w-full rounded-lg border border-white/10 bg-black/40 px-2 py-1 text-[11.5px] text-slate-200 disabled:opacity-50"
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="mt-2">
+              <ToggleRow
+                label="Auto-execution"
+                hint={config.autoTrade ? "Ladder may place entries" : "Ladder only measures"}
+                checked={form.autoTrade ?? config.autoTrade}
+                onChange={(next) => setForm((prev) => ({ ...prev, autoTrade: next }))}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void call("config", { config: form }).then((saved) => {
+                  // Only clear the dirty state when the save actually succeeded;
+                  // otherwise the operator's edits vanish on a failed request.
+                  if (saved) setForm({});
+                });
+              }}
+              disabled={running || busy !== null || Object.keys(form).length === 0}
+              className="btn btn-primary mt-2.5 w-full !py-1.5 text-[11px]"
+            >
+              {busy === "config" ? "Saving…" : "Save settings"}
+            </button>
+            <p className="mt-1.5 text-[9.5px] leading-relaxed text-slate-600">
+              Changing the principal resizes every rung: the ladder always starts at the principal and its worst case
+              is principal × failed attempts.
+            </p>
           </div>
 
           <div className="rounded-2xl border border-white/8 bg-ink-850/50 p-4">

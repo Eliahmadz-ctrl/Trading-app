@@ -209,6 +209,23 @@ async function main() {
   ok("remaining risk never exceeds the budget plus one rung", desk.remainingRisk <= desk.worstCase + desk.openRisk + 0.01);
   check("an open leg's stake is reported as open risk", desk.openRisk, desk.openLeg?.status === "open" ? desk.openLeg.stake : 0);
 
+  /* 11b. Changing the principal re-derives the stored next stake.
+          Regression: `nextStake` is a persisted cache of principal + earned, so
+          raising the principal left the desk and the measurement quoting the old
+          rung even though the gate sized the order correctly. */
+  await wipe();
+  const { updateCompoundConfig } = await import("../src/lib/compound-engine");
+  await updateCompoundConfig({ principal: 2.5 });
+  let after = await ensureCompoundRows();
+  ok("a new principal resizes the next stake", after.state.nextStake === 2.5);
+  ok("the config itself changed", after.config.principal === 2.5);
+  await applyLadderOutcome(0.5); // 1 win at 20% of 2.50
+  after = await ensureCompoundRows();
+  ok("compounding continues from the new principal", after.state.nextStake === 3);
+  await updateCompoundConfig({ principal: 1 });
+  after = await ensureCompoundRows();
+  ok("lowering the principal resizes the stake down too", after.state.nextStake === 1 + after.state.earned);
+
   /* 12. The projection is a full run of the right shape. */
   check("the projection has one rung per entry", desk.projection.length, config.entries);
   ok("the projection compounds upwards", desk.projection.at(-1)!.stake > desk.projection[0].stake);

@@ -3,7 +3,7 @@ import { TouchDesk } from "@/components/touch-desk";
 import { CompoundDesk } from "@/components/compound-desk";
 import { ensureTouchRuntime, getTouchDeskState } from "@/lib/touch-engine";
 import type { TouchDeskState } from "@/lib/touch-engine";
-import { ensureCompoundRows, getCompoundDeskState } from "@/lib/compound-engine";
+import { ensureCompoundRows, getCompoundDeskState, measureCompound } from "@/lib/compound-engine";
 import type { CompoundDesk as CompoundDeskState } from "@/lib/compound-engine";
 
 export const dynamic = "force-dynamic";
@@ -40,9 +40,18 @@ export default async function TouchStrategyPage() {
   // Touch desk above it, and vice versa. Two engines, two error paths.
   let compound: CompoundDeskState | null = null;
   let compoundError: string | null = null;
+  let compoundMeasurement: Awaited<ReturnType<typeof measureCompound>> | null = null;
   try {
     await ensureCompoundRows();
     compound = await getCompoundDeskState();
+    // Measured at the rung's own stake, and never allowed to fail the page: a
+    // feed outage leaves the ladder card without a verdict rather than blanking
+    // both desks.
+    compoundMeasurement = await measureCompound({
+      symbol: compound.config.symbol,
+      minutes: compound.config.durationMinutes,
+      stake: compound.state.nextStake || compound.config.principal,
+    });
   } catch (caught) {
     compoundError = caught instanceof Error ? caught.message : "Could not read the compounding ladder";
   }
@@ -57,7 +66,7 @@ export default async function TouchStrategyPage() {
           <TouchDesk initial={desk} />
           {compound ? (
             <div className="mx-auto max-w-[1440px] px-4 pb-16 sm:px-6">
-              <CompoundDesk initial={compound} />
+              <CompoundDesk initial={compound} initialMeasurement={compoundMeasurement} />
             </div>
           ) : (
             <div className="mx-auto max-w-[1440px] px-4 pb-16 sm:px-6">

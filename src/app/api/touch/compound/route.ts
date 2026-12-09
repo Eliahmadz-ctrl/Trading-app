@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import {
   ensureCompoundRows,
   getCompoundDeskState,
+  measureCompound,
+  preflightCompound,
   resetCompoundSession,
   runCompoundCycle,
   startCompoundBot,
@@ -32,6 +34,19 @@ export async function GET(request: Request) {
       }
     }
     const desk = await getCompoundDeskState();
+
+    if (url.searchParams.get("measure") === "1") {
+      // Quoted at the rung's own stake: the payout, and therefore the break-even,
+      // changes with the amount. Measuring at the principal would show the ladder
+      // economics it is not going to get.
+      const measurement = await measureCompound({
+        symbol: desk.config.symbol,
+        minutes: desk.config.durationMinutes,
+        stake: desk.state.nextStake || desk.config.principal,
+      });
+      return NextResponse.json({ ok: true, desk, measurement });
+    }
+
     return NextResponse.json({ ok: true, desk });
   } catch (error) {
     return NextResponse.json(
@@ -78,6 +93,19 @@ export async function POST(request: Request) {
         const patch = (body.config ?? {}) as Record<string, unknown>;
         await updateCompoundConfig(patch);
         return NextResponse.json({ ok: true, desk: await getCompoundDeskState() });
+      }
+      case "preflight": {
+        // The funded path has the same five failure points as the Touch desk's;
+        // this names the broken one instead of leaving "nothing happened".
+        const mode = body.mode === "live" ? "live" : "demo";
+        const result = await preflightCompound(mode);
+        if (!result.ok) return NextResponse.json({ ok: false, error: result.error }, { status: 400 });
+        return NextResponse.json({
+          ok: true,
+          message: result.preflight.summary,
+          preflight: result.preflight,
+          desk: await getCompoundDeskState(),
+        });
       }
       case "cycle": {
         const cycle = await runCompoundCycle("manual");

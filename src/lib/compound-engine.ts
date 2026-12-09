@@ -621,6 +621,26 @@ export async function updateCompoundConfig(patch: Partial<CompoundConfig>): Prom
   }
   clean.updatedAt = new Date();
   const [config] = await db.update(compoundConfig).set(clean).where(eq(compoundConfig.id, 1)).returning();
+
+  // Re-derive the stored next stake from the NEW principal.
+  //
+  // `nextStake` is persisted so a restart resumes mid-run, which means it is a
+  // cached copy of `principal + earned` — and a cached copy goes stale the moment
+  // the principal changes. It did: setting the principal to $2.50 left the next
+  // stake reading $1.00. The gate recomputes from the config, so trading was
+  // still correct, but the desk's headline figure and the measurement (which
+  // quotes at the rung's stake) both used the stale number. Recompute here so the
+  // cache is never older than the config it derives from.
+  const [runtime] = await db.select().from(compoundRuntime).where(eq(compoundRuntime.id, 1)).limit(1);
+  if (runtime) {
+    const nextStake = stakeForRung(config.principal, runtime.earned);
+    if (Math.abs(nextStake - runtime.nextStake) > 0.001) {
+      await db
+        .update(compoundRuntime)
+        .set({ nextStake, updatedAt: new Date() })
+        .where(eq(compoundRuntime.id, 1));
+    }
+  }
   return config;
 }
 
@@ -735,4 +755,56 @@ export async function tickCompoundIfDue(): Promise<{ ran: boolean; reason: strin
   if (idle < STALE_CYCLE_MS) return { ran: false, reason: `Last cycle was ${Math.round(idle / 1000)}s ago` };
   const cycle = await runCompoundCycle("auto");
   return { ran: true, reason: cycle?.reason ?? "Cycle ran" };
+}
+
+/**
+ * A live measurement at the rung's own stake.
+ *
+ * The ladder's analysis has to be quoted at the stake it is about to spend, not
+ * at the principal: a $2.50 rung gets a different payout from Deriv than a $1.00
+ * one, and therefore a different break-even. Showing the ladder a projection
+ * priced at the wrong stake would be showing it the wrong economics.
+ */
+export async function measureCompound(input: { symbol: string; minutes: number; stake: number }) {
+  const { measureTouch } = await import("@/lib/touch-engine");
+  return measureTouch(input);
+}
+
+/**
+ * The same funded-account check the Touch desk offers.
+ *
+ * Reused rather than reimplemented: it walks token -> OTP -> socket -> balance ->
+ * a real ONETOUCH quote, and a second copy of that walk would be a second set of
+ * conclusions that can disagree about whether the account works.
+ */
+export async function preflightCompound(mode: "demo" | "live") {
+  const { preflightAccount } = await import("@/lib/touch-preflight");
+  const { config } = await ensureCompoundRows();
+  const accountRows = await db.select().from(accounts).orderBy(desc(accounts.id));
+  const picked =
+    accountRows.find((row) => row.id === config.activeAccountId) ??
+    accountRows.find((row) => row.status === "connected") ??
+    null;
+  if (!picked) {
+    return {
+      ok: false as const,
+      error: "No Deriv account is connected. Connect a token on the terminal, then run the check again.",
+    };
+  }
+  const result = await preflightAccount({
+    account: {
+      loginId: picked.loginId,
+      token: picked.token,
+      appId: picked.appId,
+      accountType: picked.accountType,
+      currency: picked.currency,
+      status: picked.status,
+    },
+    mode,
+    symbol: config.symbol,
+    minutes: config.durationMinutes,
+    // Quoted at the rung the ladder would actually place next.
+    stake: stakeForRung(config.principal, (await ensureCompoundRows()).state.earned),
+  });
+  return { ok: true as const, preflight: result };
 }
