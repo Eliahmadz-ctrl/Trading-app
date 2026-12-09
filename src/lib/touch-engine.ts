@@ -1171,3 +1171,26 @@ async function refreshTouchBalances(): Promise<void> {
 export function ensureTouchRuntime(): void {
   startTouchLoop();
 }
+
+/**
+ * The raw account row a preflight needs.
+ *
+ * The desk DTO deliberately omits the token — it is painted into the browser —
+ * so the preflight runs server-side against the stored row instead. Returning
+ * only the fields the preflight uses keeps the encrypted token out of the DTO
+ * and out of the JSON the browser receives.
+ */
+export async function getTouchAccountForPreflight(
+  accountId: number,
+): Promise<{ loginId: string; token: string; appId: string | null; accountType: string; currency: string; status: string } | null> {
+  const [row] = await db.select().from(accounts).where(eq(accounts.id, accountId)).limit(1);
+  if (!row) return null;
+  return {
+    loginId: row.loginId,
+    token: row.token,
+    appId: row.appId,
+    accountType: row.accountType,
+    currency: row.currency,
+    status: row.status,
+  };
+}

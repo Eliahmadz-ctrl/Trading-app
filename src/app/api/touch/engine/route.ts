@@ -10,6 +10,8 @@ import {
   updateTouchConfig,
 } from "@/lib/touch-engine";
 import type { TouchConfig } from "@/db/schema";
+import { preflightAccount } from "@/lib/touch-preflight";
+import { getTouchAccountForPreflight } from "@/lib/touch-engine";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -85,6 +87,38 @@ export async function POST(request: Request) {
         await updateTouchConfig(body.config);
         message = "Touch configuration saved";
         break;
+      }
+      case "preflight": {
+        // Why one click instead of a paragraph of instructions: the funded path
+        // has five independent failure points and four of them look identical
+        // from the outside (nothing happens). This names the broken one.
+        const desk = await getTouchDeskState();
+        const mode = body.mode === "live" ? "live" : "demo";
+        const account =
+          desk.accounts.find((row) => row.id === desk.activeAccountId) ??
+          desk.accounts.find((row) => row.status === "connected") ??
+          null;
+        if (!account) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: "No Deriv account is connected. Connect a token on the terminal, then run the check again.",
+            },
+            { status: 400 },
+          );
+        }
+        const full = await getTouchAccountForPreflight(account.id);
+        if (!full) {
+          return NextResponse.json({ ok: false, error: "That account no longer exists." }, { status: 400 });
+        }
+        const result = await preflightAccount({
+          account: full,
+          mode,
+          symbol: desk.config.symbol,
+          minutes: desk.config.durationMinutes,
+          stake: desk.config.stake,
+        });
+        return NextResponse.json({ ok: true, message: result.summary, preflight: result });
       }
       case "cycle": {
         const cycle = await runTouchEngineCycle("manual");

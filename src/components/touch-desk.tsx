@@ -10,6 +10,9 @@ import { useNow } from "@/lib/use-now";
 import type { TouchDeskState, TouchLedgerRow, TouchTradeView } from "@/lib/touch-engine";
 
 type EngineMode = "paper" | "demo" | "live";
+
+type PreflightStep = { id: string; label: string; ok: boolean; detail: string };
+type PreflightResult = { mode: string; ok: boolean; failed: string | null; summary: string; steps: PreflightStep[] };
 import { MARKETS } from "@/lib/analysis";
 
 /**
@@ -78,6 +81,11 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
   const [desk, setDesk] = useState<TouchDeskState>(initial);
   const [measurement, setMeasurement] = useState<Measurement | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // Funded-mode diagnostic state. Declared with the other hooks because
+  // `runPreflight` is a `useCallback` above the render body and would otherwise
+  // close over these setters before they exist.
+  const [preflight, setPreflight] = useState<PreflightResult | null>(null);
+  const [preflightError, setPreflightError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [form, setForm] = useState<Partial<typeof initial.config>>({});
   const [tab, setTab] = useState<"legs" | "activity" | "ledger">("legs");
@@ -132,6 +140,38 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  /**
+   * Ask the server to walk the whole funded path and name the broken step.
+   *
+   * Deliberately its own request rather than an action through `call`: it is a
+   * diagnostic, and it must not be mistaken for something that trades. The
+   * server stops at a proposal — a read — so pressing this cannot place an order.
+   */
+  const runPreflight = useCallback(async (mode: EngineMode) => {
+    setBusy("preflight");
+    setPreflightError(null);
+    try {
+      const response = await fetch("/api/touch/engine", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "preflight", mode }),
+      });
+      const json = (await response.json()) as {
+        ok: boolean;
+        error?: string;
+        preflight?: PreflightResult;
+        desk?: TouchDeskState;
+      };
+      if (json.desk) setDesk(json.desk);
+      if (json.preflight) setPreflight(json.preflight);
+      else setPreflightError(json.error ?? "The check could not run.");
+    } catch {
+      setPreflightError("Could not reach the server to run the check.");
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
   const call = useCallback(
     async (action: string, payload: Record<string, unknown> = {}) => {
       setBusy(action);
@@ -177,6 +217,7 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
   };
 
   const running = desk.state.running;
+
   const activeAccount = desk.accounts.find((account) => account.id === desk.activeAccountId) ?? null;
   const openLeg = desk.legs.find((leg) => leg.status === "open") ?? null;
   // A funded order that Deriv rejected leaves a `failed` leg with its reason. It
@@ -564,6 +605,57 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
                 );
               })}
             </div>
+            {/* Running in paper with a funded account connected. This is the
+                most likely shape of "no trade on Deriv": the engine is healthy,
+                the account is healthy, and nothing joins them because paper mode
+                is selected. Saying it here is cheaper than letting the operator
+                infer it from an empty trade list. */}
+            {running && engineMode === "paper" && (hasDemo || hasLive) && (
+              <p className="mt-2 rounded-lg bg-amber-300/8 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-200">
+                Paper mode is running, so no order reaches Deriv. Your{" "}
+                {activeAccount ? `${activeAccount.accountType} account ${activeAccount.loginId}` : "account"} is
+                connected and untouched. Stop the engine, choose {hasDemo ? "Demo" : "Live"}, then start it.
+              </p>
+            )}
+
+            {/* Funded-mode preflight. The engine card explains why the *gate*
+                refused; this explains why the *account* cannot trade, which is a
+                different question and the one that looks like nothing happening. */}
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void runPreflight(startMode === "paper" ? "demo" : startMode)}
+                disabled={busy !== null}
+                className="btn btn-ghost !py-1.5 text-[11px]"
+              >
+                {busy === "preflight" ? "Checking…" : "Check demo connection"}
+              </button>
+              <span className="text-[10px] text-slate-600">Stops at a quote — cannot place an order.</span>
+            </div>
+
+            {preflightError && (
+              <p className="mt-2 rounded-lg bg-fall/8 px-2 py-1.5 text-[10.5px] text-rose-200">{preflightError}</p>
+            )}
+
+            {preflight && (
+              <div
+                className={`mt-2 rounded-lg px-2.5 py-2 text-[10.5px] leading-relaxed ${
+                  preflight.ok ? "bg-lime/[0.06] text-emerald-200" : "bg-amber-300/8 text-amber-200"
+                }`}
+              >
+                <p className="font-semibold">{preflight.summary}</p>
+                <ul className="mt-1.5 space-y-0.5">
+                  {preflight.steps.map((step) => (
+                    <li key={step.id} className={step.ok ? "text-slate-400" : "text-rose-200"}>
+                      <span className="mr-1">{step.ok ? "✓" : "✗"}</span>
+                      {step.label}
+                      <span className="text-slate-600"> — {step.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             <p className="mt-1.5 text-[10px] leading-relaxed text-slate-500">
               {running
                 ? `Running in ${engineMode.toUpperCase()}. Stop the engine to change mode.`
