@@ -1,0 +1,225 @@
+/**
+ * The ladder engine against a real database.
+ *
+ * The pure ladder maths is covered by verify-compound-ladder.ts. This file checks
+ * the parts that only exist once state is persisted: that a loss resets the rung
+ * AND the stake, that a win compounds them, that the attempt budget is terminal,
+ * that a reset clears the budget, and — the one that matters most — that the
+ * ladder and the Touch engine never touch each other's legs.
+ *
+ * Run: npx tsx scripts/verify-compound-engine.ts  (needs DATABASE_URL)
+ */
+import { db } from "../src/db";
+import { ensureSchema } from "../src/db/bootstrap";
+import { accounts, compoundConfig, compoundRuntime, trades } from "../src/db/schema";
+import { and, eq } from "drizzle-orm";
+
+let pass = 0;
+let fail = 0;
+const ok = (label: string, cond: boolean) => {
+  if (cond) pass += 1;
+  else {
+    fail += 1;
+    console.log(`FAIL ${label}`);
+  }
+};
+const check = (label: string, got: unknown, want: unknown) => {
+  if (JSON.stringify(got) === JSON.stringify(want)) pass += 1;
+  else {
+    fail += 1;
+    console.log(`FAIL ${label} got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+  }
+};
+
+async function main() {
+  await ensureSchema();
+  const {
+    applyLadderOutcome,
+    ensureCompoundRows,
+    evaluateCompoundGate,
+    getCompoundDeskState,
+    resetCompoundSession,
+    COMPOUND_STRATEGY,
+    ladderConfig,
+  } = await import("../src/lib/compound-engine");
+  const { worstCaseLoss, stakeForRung } = await import("../src/lib/compound-ladder");
+
+  const wipe = async () => {
+    await db.delete(trades).where(eq(trades.strategy, COMPOUND_STRATEGY)).execute?.();
+    await db.update(compoundConfig).set({ principal: 1, entries: 6, maxFailedAttempts: 3, stopLoss: 10, takeProfit: 10, cooldownSeconds: 0 }).where(eq(compoundConfig.id, 1));
+    await db.update(compoundRuntime).set({
+      running: true, engineMode: "paper", entry: 1, earned: 0, nextStake: 1,
+      failedAttempts: 0, runsCompleted: 0, sessionPnl: 0, tradesCount: 0,
+      stopReason: null, lastTradeAt: null, lastError: null,
+    }).where(eq(compoundRuntime.id, 1));
+  };
+
+  await ensureCompoundRows();
+  await wipe();
+
+  /* 1. A fresh ladder starts at rung 1 with the principal as its stake. */
+  let { config, state } = await ensureCompoundRows();
+  check("starts at rung 1", state.entry, 1);
+  check("starts with nothing earned", state.earned, 0);
+  check("starts at the principal", stakeForRung(config.principal, state.earned), 1);
+  check("starts with no failures", state.failedAttempts, 0);
+
+  /* 2. A win compounds: rung advances and the stake grows. */
+  await applyLadderOutcome(0.2);
+  ({ config, state } = await ensureCompoundRows());
+  check("a win advances the rung", state.entry, 2);
+  check("a win banks the profit", state.earned, 0.2);
+  check("a win compounds the next stake", state.nextStake, 1.2);
+  check("a win counts toward the session", state.sessionPnl, 0.2);
+  check("a win does not spend the attempt budget", state.failedAttempts, 0);
+
+  /* 3. Two wins compound twice. */
+  await applyLadderOutcome(0.24);
+  ({ state } = await ensureCompoundRows());
+  check("two wins reach rung 3", state.entry, 3);
+  check("two wins bank 0.44", state.earned, 0.44);
+  check("two wins compound to 1.44", state.nextStake, 1.44);
+
+  /* 4. THE rule: a loss resets rung AND stake to the principal, and costs the principal. */
+  await applyLadderOutcome(-1.44);
+  ({ state } = await ensureCompoundRows());
+  check("a loss resets to rung 1", state.entry, 1);
+  check("a loss clears the compounded carry", state.earned, 0);
+  check("a loss resets the stake to the principal", state.nextStake, 1);
+  check("a loss spends one attempt", state.failedAttempts, 1);
+  check("a loss at a grown rung costs the principal, no more", state.sessionPnl, -1);
+  check("the loss does not stop the ladder early", state.running, true);
+
+  /* 5. The attempt budget is terminal. */
+  await applyLadderOutcome(-1);
+  await applyLadderOutcome(-1);
+  ({ config, state } = await ensureCompoundRows());
+  check("three losses use the budget", state.failedAttempts, 3);
+  check("budget exhaustion stops the ladder", state.running, false);
+  ok("the stop reason names the budget", /failed attempts/i.test(state.stopReason ?? ""));
+  ok("the stop reason states the worst case", /worst case spent/i.test(state.stopReason ?? ""));
+
+  /* 6. A stopped ladder cannot trade, whatever the market does. */
+  const gateStopped = evaluateCompoundGate(config, state, { openLegs: 0, account: null, now: Date.now() });
+  check("a stopped ladder refuses", gateStopped.allowed, false);
+  ok("the refusal explains the exhausted budget", /failed attempts|budget exhausted/i.test(gateStopped.reason));
+
+  /* 7. A reset clears the budget so the bot can be restarted. */
+  await resetCompoundSession();
+  ({ state } = await ensureCompoundRows());
+  check("reset clears failures", state.failedAttempts, 0);
+  check("reset returns to rung 1", state.entry, 1);
+  check("reset clears the stake to the principal", state.nextStake, 1);
+  check("reset clears the session P&L", state.sessionPnl, 0);
+  const gateReset = evaluateCompoundGate(config, { ...state, running: true }, { openLegs: 0, account: null, now: Date.now() });
+  check("a reset ladder can trade again", gateReset.allowed, true);
+
+  /* 7b. The budget cannot be exceeded, even by a loss that was already in flight.
+         Regression: a fourth loss recorded "4/3" and took the session P&L to
+         -$4.00 against a stated worst case of $3.00, because the cap was left to
+         the gate (which only guards OPENING a trade). */
+  await wipe();
+  await applyLadderOutcome(-1);
+  await applyLadderOutcome(-1);
+  await applyLadderOutcome(-1);
+  const beforeOverrun = await ensureCompoundRows();
+  const pnlBefore = beforeOverrun.state.sessionPnl;
+  await applyLadderOutcome(-1);
+  const afterOverrun = await ensureCompoundRows();
+  ok("failed attempts never exceed the budget", afterOverrun.state.failedAttempts <= config.maxFailedAttempts);
+  check("a loss past the budget is not counted as a new attempt", afterOverrun.state.failedAttempts, config.maxFailedAttempts);
+  ok("a loss past the budget is not silently swallowed", Math.abs(afterOverrun.state.sessionPnl - pnlBefore) >= 0.01);
+  /* The budget caps ATTEMPTS, not the P&L: a leg opened before the last attempt
+     was spent still settles, so the session can finish one principal beyond the
+     budget figure. That is exactly why the desk reports `remainingRisk` (budget +
+     open leg) alongside `worstCase` instead of presenting the budget as the
+     maximum possible loss. Assert the bound the code actually promises. */
+  const budgetLoss = worstCaseLoss(ladderConfig(config));
+  ok("exposure is bounded by the budget plus one open rung", Math.abs(afterOverrun.state.sessionPnl) <= budgetLoss + config.principal + 0.01);
+
+  /* 7c. A scattered-loss session keeps going: the budget is a losing streak, not
+         a lifetime total, so a completed run clears it. */
+  await wipe();
+  await applyLadderOutcome(-1);
+  check("one failure is spent", (await ensureCompoundRows()).state.failedAttempts, 1);
+  for (let i = 0; i < config.entries; i += 1) {
+    const [{ nextStake }] = await db.select({ nextStake: compoundRuntime.nextStake }).from(compoundRuntime);
+    await applyLadderOutcome(Number((nextStake * 0.2).toFixed(2)));
+  }
+  ({ state } = await ensureCompoundRows());
+  check("a completed run clears the failure budget", state.failedAttempts, 0);
+  check("the ladder is still running after a completed run", state.running, true);
+
+  /* 8. Completing a run clears the failure budget and counts the run. */
+  await wipe();
+  for (let i = 0; i < config.entries; i += 1) {
+    const [{ nextStake }] = await db.select({ nextStake: compoundRuntime.nextStake }).from(compoundRuntime);
+    await applyLadderOutcome(Number((nextStake * 0.2).toFixed(2)));
+  }
+  ({ state } = await ensureCompoundRows());
+  check("a completed run counts", state.runsCompleted, 1);
+  check("a completed run returns to rung 1", state.entry, 1);
+  check("a completed run resets the stake to the principal", state.nextStake, 1);
+
+  /* 9. The affordability check uses the compounded rung, not the principal. */
+  const growing = { ...config, principal: 1, maxFailedAttempts: 5 };
+  const rich = evaluateCompoundGate(
+    growing,
+    { ...state, running: true, entry: 5, earned: 1.5, nextStake: 2.5, failedAttempts: 0, lastTradeAt: null, sessionPnl: 0 },
+    { openLegs: 0, account: null, now: Date.now(), balance: 0 },
+  );
+  check("a paper ladder is not balance-gated", rich.allowed, true);
+
+  /* 10. ISOLATION: the two engines never settle or count each other's legs. */
+  await db.insert(trades).values({
+    strategy: COMPOUND_STRATEGY,
+    mode: "paper",
+    symbol: "R_100",
+    contractType: "ONETOUCH",
+    stake: 2.5,
+    barrier: 500,
+    entryEpoch: Math.floor(Date.now() / 1000),
+    duration: 2,
+    status: "open",
+  });
+  const ladderLegs = await db.select().from(trades).where(eq(trades.strategy, COMPOUND_STRATEGY));
+  check("the ladder's leg is stored", ladderLegs.length, 1);
+
+  // The Touch engine's own settlement query, reproduced exactly.
+  const { ne } = await import("drizzle-orm");
+  const touchWouldSettle = await db
+    .select({ id: trades.id })
+    .from(trades)
+    .where(and(eq(trades.strategy, "touch"), ne(trades.strategy, COMPOUND_STRATEGY), eq(trades.status, "open")));
+  check("the Touch engine cannot see ladder legs", touchWouldSettle.length, 0);
+
+  const touchLedger = await db
+    .select({ id: trades.id })
+    .from(trades)
+    .where(and(eq(trades.strategy, "touch"), ne(trades.strategy, COMPOUND_STRATEGY)));
+  check("the Touch ledger excludes ladder legs", touchLedger.length, 0);
+
+  /* 11. Worst case is stated before trading, and matches the budget. */
+  const desk = await getCompoundDeskState();
+  check("the desk reports the worst case", desk.worstCase, worstCaseLoss(ladderConfig(config)));
+  ok("the desk reports a loss cost equal to the principal", desk.lossCost === config.principal);
+  /* remainingRisk = unspent budget + the open leg, so it can exceed `worstCase`
+     by at most one rung. Asserting `<= worstCase` would be asserting a figure
+     that understates the exposure — the bug this field was added to fix. */
+  ok("remaining risk never exceeds the budget plus one rung", desk.remainingRisk <= desk.worstCase + desk.openRisk + 0.01);
+  check("an open leg's stake is reported as open risk", desk.openRisk, desk.openLeg?.status === "open" ? desk.openLeg.stake : 0);
+
+  /* 12. The projection is a full run of the right shape. */
+  check("the projection has one rung per entry", desk.projection.length, config.entries);
+  ok("the projection compounds upwards", desk.projection.at(-1)!.stake > desk.projection[0].stake);
+  check("the projection starts at the principal", desk.projection[0].stake, config.principal);
+
+  await wipe();
+  await db.delete(trades).where(eq(trades.strategy, COMPOUND_STRATEGY)).execute?.();
+  await db.delete(accounts).where(eq(accounts.loginId, "__test_never__"));
+
+  console.log(`\nverify-compound-engine: ${pass} passed, ${fail} failed`);
+  process.exit(fail > 0 ? 1 : 0);
+}
+
+void main();

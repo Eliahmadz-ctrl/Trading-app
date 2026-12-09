@@ -1,7 +1,10 @@
 import { StrategySwitcher } from "@/components/strategy-switcher";
 import { TouchDesk } from "@/components/touch-desk";
+import { CompoundDesk } from "@/components/compound-desk";
 import { ensureTouchRuntime, getTouchDeskState } from "@/lib/touch-engine";
 import type { TouchDeskState } from "@/lib/touch-engine";
+import { ensureCompoundRows, getCompoundDeskState } from "@/lib/compound-engine";
+import type { CompoundDesk as CompoundDeskState } from "@/lib/compound-engine";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -33,13 +36,40 @@ export default async function TouchStrategyPage() {
     error = caught instanceof Error ? caught.message : "Could not read Touch engine state";
   }
 
+  // The second bot is read separately: a failure in the ladder must not blank the
+  // Touch desk above it, and vice versa. Two engines, two error paths.
+  let compound: CompoundDeskState | null = null;
+  let compoundError: string | null = null;
+  try {
+    await ensureCompoundRows();
+    compound = await getCompoundDeskState();
+  } catch (caught) {
+    compoundError = caught instanceof Error ? caught.message : "Could not read the compounding ladder";
+  }
+
   return (
     <main>
       <div className="mx-auto max-w-[1440px] px-4 pt-4 sm:px-6">
         <StrategySwitcher activeId="touch" />
       </div>
       {desk ? (
-        <TouchDesk initial={desk} />
+        <>
+          <TouchDesk initial={desk} />
+          {compound ? (
+            <div className="mx-auto max-w-[1440px] px-4 pb-16 sm:px-6">
+              <CompoundDesk initial={compound} />
+            </div>
+          ) : (
+            <div className="mx-auto max-w-[1440px] px-4 pb-16 sm:px-6">
+              <div className="mt-10 rounded-2xl border border-rose-400/25 bg-rose-400/[0.05] p-5">
+                <p className="text-[13px] font-semibold text-rose-200">The compounding ladder could not be read</p>
+                <p className="mt-1 text-[11.5px] leading-relaxed text-rose-200/75">
+                  {compoundError ?? "Unknown error"} — the Touch desk above is unaffected.
+                </p>
+              </div>
+            </div>
+          )}
+        </>
       ) : (
         <div className="mx-auto max-w-[1440px] px-4 py-10 sm:px-6">
           <div className="rounded-2xl border border-rose-400/25 bg-rose-400/[0.05] p-5">

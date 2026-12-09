@@ -224,7 +224,76 @@ export const touchRuntime = pgTable("touch_runtime", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * Configuration for the compounding ladder — the second Touch bot.
+ *
+ * It shares `touch_config`'s market and rail settings conceptually, but not its
+ * rows: the two bots run independently, and giving the ladder its own config keeps
+ * a change to one from silently reshaping the other's staking.
+ */
+export const compoundConfig = pgTable("compound_config", {
+  id: integer("id").primaryKey().default(1),
+  symbol: text("symbol").notNull().default("R_100"),
+  durationMinutes: integer("duration_minutes").notNull().default(2),
+  /** Stake at rung 1, and the exact cost of a loss at any rung. */
+  principal: doublePrecision("principal").notNull().default(1),
+  /** Consecutive wins that complete a run. */
+  entries: integer("entries").notNull().default(6),
+  /** Runs that may fail before the bot stops for good. */
+  maxFailedAttempts: integer("max_failed_attempts").notNull().default(4),
+  /** The same decision rails the Touch bot uses. */
+  minClearance: doublePrecision("min_clearance").notNull().default(0.03),
+  minWinProbability: doublePrecision("min_win_probability").notNull().default(0.5),
+  barrierPolicy: text("barrier_policy").notNull().default("nearest"),
+  autoTrade: boolean("auto_trade").notNull().default(true),
+  cooldownSeconds: integer("cooldown_seconds").notNull().default(120),
+  /** Hard money stop, independent of the attempt budget. */
+  stopLoss: doublePrecision("stop_loss").notNull().default(10),
+  takeProfit: doublePrecision("take_profit").notNull().default(10),
+  liveArmed: boolean("live_armed").notNull().default(false),
+  activeAccountId: integer("active_account_id"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Live state for the compounding ladder.
+ *
+ * `entry`, `earned` and `failedAttempts` are the ladder's position. They are
+ * stored rather than derived because a restart mid-run must resume at the same
+ * rung with the same compounded stake — recomputing from history would let a
+ * deployment boundary silently reset a run, which is exactly the moment a
+ * compounding bot is most dangerous.
+ */
+export const compoundRuntime = pgTable("compound_runtime", {
+  id: integer("id").primaryKey().default(1),
+  running: boolean("running").notNull().default(false),
+  engineMode: text("engine_mode").notNull().default("paper"),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  stopReason: text("stop_reason"),
+  /** Which rung of the current run comes next (1-based). */
+  entry: integer("entry").notNull().default(1),
+  /** Profit realised on the rungs already won in the current run. */
+  earned: doublePrecision("earned").notNull().default(0),
+  /** The stake for the next rung, compounded from `earned`. */
+  nextStake: doublePrecision("next_stake").notNull().default(1),
+  /** Failed runs. Reset by a completed run, so the budget spans the session. */
+  failedAttempts: integer("failed_attempts").notNull().default(0),
+  /** Completed runs. */
+  runsCompleted: integer("runs_completed").notNull().default(0),
+  sessionPnl: doublePrecision("session_pnl").notNull().default(0),
+  tradesCount: integer("trades_count").notNull().default(0),
+  dayKey: text("day_key").notNull().default(""),
+  lastTradeAt: timestamp("last_trade_at", { withTimezone: true }),
+  lastCycleAt: timestamp("last_cycle_at", { withTimezone: true }),
+  lastError: text("last_error"),
+  /** The most recent decision, so the desk can render a verdict between cycles. */
+  lastDecision: jsonb("last_decision"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type Account = typeof accounts.$inferSelect;
+export type CompoundConfig = typeof compoundConfig.$inferSelect;
+export type CompoundRuntime = typeof compoundRuntime.$inferSelect;
 export type TouchConfig = typeof touchConfig.$inferSelect;
 export type TouchRuntime = typeof touchRuntime.$inferSelect;
 export type BotConfig = typeof botConfig.$inferSelect;

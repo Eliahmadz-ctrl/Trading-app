@@ -1,0 +1,403 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { MicroStat, Rail, StatCard } from "@/components/desk-widgets";
+import { useNow } from "@/lib/use-now";
+import type { CompoundDesk } from "@/lib/compound-engine";
+
+type EngineMode = "paper" | "demo" | "live";
+
+/**
+ * The compounding ladder — the second bot, on the same Touch page.
+ *
+ * Deliberately a sibling of the Touch desk rather than a tab inside it: the two
+ * run at the same time and read the same market, so hiding one behind the other
+ * would make it impossible to see that both are live and that only one of them is
+ * spending the attempt budget.
+ *
+ * The visual language is the Touch desk's on purpose — same cards, rails and
+ * mode chips — because this is the same machine with a different staking plan.
+ * The one thing it shows that the Touch desk has no equivalent for is the ladder
+ * itself: every rung, its stake, and the fact — stated plainly, not implied — that
+ * losing at a grown rung costs the principal and not the grown stake.
+ */
+export function CompoundDesk({ initial }: { initial: CompoundDesk }) {
+  const [desk, setDesk] = useState<CompoundDesk>(initial);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
+  const now = useNow();
+
+  const { config, state, projection } = desk;
+  const running = state.running;
+
+  const engineMode = state.engineMode as EngineMode;
+  const [startMode, setStartMode] = useState<EngineMode>(
+    engineMode === "demo" || engineMode === "live" ? engineMode : "paper",
+  );
+  const shownMode: EngineMode = running ? engineMode : startMode;
+
+  const call = useCallback(
+    async (action: string, extra: Record<string, unknown> = {}) => {
+      setBusy(action);
+      try {
+        const res = await fetch("/api/touch/compound", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ action, ...extra }),
+        });
+        const json = (await res.json()) as { ok?: boolean; desk?: CompoundDesk; error?: string; cycle?: { reason?: string } };
+        if (json.desk) setDesk(json.desk);
+        if (!json.ok) setToast({ kind: "bad", text: json.error ?? "The command failed" });
+        else if (action === "cycle") setToast({ kind: "ok", text: json.cycle?.reason ?? "Cycle ran" });
+        else setToast({ kind: "ok", text: `${action} — done` });
+      } catch {
+        setToast({ kind: "bad", text: "Could not reach the server" });
+      } finally {
+        setBusy(null);
+      }
+    },
+    [],
+  );
+
+  const refresh = useCallback(async () => {
+    try {
+      const res = await fetch("/api/touch/compound?tick=0", { cache: "no-store" });
+      const json = (await res.json()) as { desk?: CompoundDesk };
+      if (json.desk) setDesk(json.desk);
+    } catch {
+      /* the poll is best-effort; a stale card is better than a blank one */
+    }
+  }, []);
+
+  // A poll keeps the ladder advancing on a host with no background process, the
+  // same way the Touch desk drives its engine. Without this the rung never moves
+  // and the bot looks broken rather than waiting.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void fetch("/api/touch/compound", { cache: "no-store" })
+        .then((r) => r.json())
+        .then((json: { desk?: CompoundDesk }) => {
+          if (json.desk) setDesk(json.desk);
+        })
+        .catch(() => undefined);
+    }, 8000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 6000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const attemptsLeft = Math.max(0, config.maxFailedAttempts - state.failedAttempts);
+  const rungStake = state.nextStake ?? config.principal;
+  const activeAccount = desk.accounts.find((a) => a.id === desk.activeAccountId) ?? null;
+  const accountReady =
+    activeAccount !== null &&
+    activeAccount.status === "connected" &&
+    (startMode === "demo" ? activeAccount.accountType === "demo" : activeAccount.accountType !== "demo");
+  const exhausted = state.failedAttempts >= config.maxFailedAttempts;
+
+  const cooldownLeft = useMemo(() => {
+    if (!state.lastTradeAt || config.cooldownSeconds <= 0) return 0;
+    const elapsed = now - new Date(state.lastTradeAt).getTime();
+    return Math.max(0, Math.ceil((config.cooldownSeconds * 1000 - elapsed) / 1000));
+  }, [now, state.lastTradeAt, config.cooldownSeconds]);
+
+  return (
+    <section className="mt-10 border-t border-white/8 pt-8">
+      {toast && (
+        <div
+          className={`fixed bottom-5 left-1/2 z-[70] w-[min(620px,92vw)] -translate-x-1/2 rounded-xl border px-4 py-3 shadow-2xl backdrop-blur-xl ${
+            toast.kind === "ok" ? "border-rise/35 bg-[#0c1a16]/95 text-emerald-200" : "border-fall/35 bg-[#1a0d11]/95 text-rose-200"
+          }`}
+        >
+          <p className="text-[12.5px] font-medium">{toast.text}</p>
+        </div>
+      )}
+
+      {/* header */}
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="pill pill-lime">Bot 2 · Compounding ladder</span>
+            <span className="pill">
+              {config.symbol} · {config.durationMinutes} min
+            </span>
+            <span
+              className={`flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] ${
+                running ? "text-emerald-300" : "text-slate-400"
+              }`}
+            >
+              <span className={`live-dot h-1.5 w-1.5 rounded-full ${running ? "bg-rise" : "bg-slate-600"}`} />
+              {running ? "Ladder running" : "Standby"}
+            </span>
+          </div>
+          <h2 className="mt-2 text-[22px] font-bold tracking-tight text-white sm:text-[26px]">Compounding ladder</h2>
+          <p className="mt-1 max-w-3xl text-[13px] leading-relaxed text-slate-500">
+            Wins compound the stake — rung 1 stakes the principal, each win raises the next rung. A loss resets to
+            the principal and spends one of {config.maxFailedAttempts} attempts; when they are gone it stops for good.
+            Because the next stake is the last stake plus its profit,{" "}
+            <span className="text-slate-300">a loss at any rung costs exactly ${config.principal.toFixed(2)}</span>.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => void call("cycle")} disabled={busy !== null || !running} className="btn btn-ghost !py-2 text-[12.5px]">
+            {busy === "cycle" ? "Stepping…" : "Step ladder now"}
+          </button>
+          <button type="button" onClick={() => void refresh()} className="btn btn-ghost !py-2 text-[12.5px]">
+            Refresh
+          </button>
+          {running ? (
+            <button type="button" onClick={() => void call("stop")} disabled={busy !== null} className="btn btn-danger !py-2 text-[12.5px]">
+              ■ Stop ladder
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void call("start", { mode: startMode })}
+              disabled={busy !== null || exhausted || (startMode !== "paper" && !accountReady)}
+              title={
+                exhausted
+                  ? `Attempt budget spent (${state.failedAttempts}/${config.maxFailedAttempts}) — reset first`
+                  : startMode !== "paper" && !accountReady
+                    ? "Select a connected account of the right type first"
+                    : undefined
+              }
+              className="btn btn-primary !py-2 text-[12.5px]"
+            >
+              ▶ Start {startMode} ladder
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* stats */}
+      <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+        <StatCard
+          label="Rung"
+          value={`${state.entry} / ${config.entries}`}
+          sub={running ? `next stake $${rungStake.toFixed(2)}` : "paused"}
+          tone="text-lime"
+          dot={running}
+        />
+        <StatCard label="Session P&L" value={`${state.sessionPnl >= 0 ? "+" : ""}$${state.sessionPnl.toFixed(2)}`} sub={`${state.tradesCount} entries`} tone={state.sessionPnl >= 0 ? "text-rise" : "text-fall"} />
+        <StatCard label="Failed attempts" value={`${state.failedAttempts} / ${config.maxFailedAttempts}`} sub={`${attemptsLeft} left`} tone={attemptsLeft === 0 ? "text-fall" : "text-white"} />
+        <StatCard label="Runs completed" value={`${state.runsCompleted}`} sub={`${config.entries} entries each`} />
+        <StatCard label="Cost of a loss" value={`$${desk.lossCost.toFixed(2)}`} sub="at any rung" tone="text-amber-300" />
+        <StatCard
+          label="Max loss"
+          value={`$${(desk.remainingRisk).toFixed(2)}`}
+          sub={desk.openRisk > 0 ? `incl. $${desk.openRisk.toFixed(2)} open` : `${config.maxFailedAttempts} × principal`}
+          tone="text-rose-300"
+        />
+      </div>
+
+      {/* stop reason */}
+      {state.stopReason && !running && (
+        <p
+          className={`mt-3 rounded-lg px-3 py-2 text-[11.5px] leading-relaxed ${
+            exhausted ? "bg-fall/10 text-rose-200" : "bg-amber-300/8 text-amber-200"
+          }`}
+        >
+          <span className="font-semibold">Stopped:</span> {state.stopReason}
+          {exhausted && " — reset the ladder below to start a fresh budget."}
+        </p>
+      )}
+
+      <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,360px)]">
+        {/* the ladder */}
+        <div className="rounded-2xl border border-white/8 bg-ink-850/50 p-4">
+          <div className="flex items-baseline justify-between">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">The ladder</p>
+            <p className="text-[10.5px] text-slate-500">
+              principal ${config.principal.toFixed(2)} · {config.entries} entries
+            </p>
+          </div>
+          <div className="mt-3 overflow-hidden rounded-xl border border-white/7">
+            <table className="w-full text-[11.5px]">
+              <thead className="bg-white/[0.03] text-[9.5px] uppercase tracking-[0.1em] text-slate-500">
+                <tr>
+                  <th className="px-3 py-2 text-left">Entry</th>
+                  <th className="px-3 py-2 text-right">Stake</th>
+                  <th className="px-3 py-2 text-right">Win pays</th>
+                  <th className="px-3 py-2 text-right">Run profit</th>
+                  <th className="px-3 py-2 text-right">If this loses</th>
+                </tr>
+              </thead>
+              <tbody>
+                {projection.map((rung) => {
+                  const isCurrent = rung.entry === state.entry;
+                  const isPast = rung.entry < state.entry;
+                  return (
+                    <tr
+                      key={rung.entry}
+                      className={`border-t border-white/6 ${
+                        isCurrent && running ? "bg-lime/[0.07]" : isPast ? "opacity-45" : ""
+                      }`}
+                    >
+                      <td className="px-3 py-2 font-semibold text-slate-300">
+                        {rung.entry}
+                        {isCurrent && running && <span className="ml-1.5 text-[9.5px] font-normal text-lime">← now</span>}
+                      </td>
+                      <td className="mono px-3 py-2 text-right text-white">${rung.stake.toFixed(2)}</td>
+                      <td className="mono px-3 py-2 text-right text-rise">+${rung.profit.toFixed(2)}</td>
+                      <td className="mono px-3 py-2 text-right text-slate-400">${rung.cumulativeProfit.toFixed(2)}</td>
+                      <td className="mono px-3 py-2 text-right text-amber-300">−${desk.lossCost.toFixed(2)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-2.5 text-[10.5px] leading-relaxed text-slate-500">
+            Stakes are the projection at the last quoted payout and are re-derived from profit actually banked.
+            The last column is the point of the design: losing at entry 6 costs the same as losing at entry 1 —
+            the extra stake was won on the way up, not taken from the account. The budget caps{" "}
+            <span className="text-slate-400">attempts</span>, not the P&L — a leg already open when the last attempt is
+            spent still settles, which is why &ldquo;Max loss&rdquo; adds any open entry to the remaining budget.
+          </p>
+        </div>
+
+        {/* controls */}
+        <div className="space-y-3">
+          <div className="rounded-2xl border border-white/8 bg-ink-850/50 p-4">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">Ladder mode</p>
+            <div className="mt-2 grid grid-cols-3 gap-1.5">
+              {(["paper", "demo", "live"] as EngineMode[]).map((mode) => {
+                const disabled = running && mode !== engineMode;
+                const hint = mode === "paper" ? "Simulated" : mode === "demo" ? "Deriv demo" : "Real money";
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => !running && setStartMode(mode)}
+                    disabled={disabled || busy !== null}
+                    className={`rounded-xl border px-2 py-2 text-left transition ${
+                      shownMode === mode ? "border-lime/40 bg-lime/10 text-lime" : "border-white/8 bg-white/[0.02] text-slate-400"
+                    } ${disabled ? "cursor-not-allowed opacity-40" : "hover:border-white/20"}`}
+                  >
+                    <span className="block text-[11.5px] font-semibold capitalize">{mode}</span>
+                    <span className="block text-[9.5px] text-slate-500">{hint}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {running && <p className="mt-2 text-[10.5px] text-slate-500">Stop the ladder to change mode.</p>}
+            {activeAccount && (
+              <p className="mt-2 text-[10.5px] text-slate-500">
+                {activeAccount.label} · ${(activeAccount.balance ?? 0).toFixed(2)} · {activeAccount.accountType}
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-white/8 bg-ink-850/50 p-4">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">Budget</p>
+            <div className="mt-2">
+              <Rail
+                label="Failed attempts"
+                value={`${state.failedAttempts} / ${config.maxFailedAttempts}`}
+                progress={config.maxFailedAttempts > 0 ? state.failedAttempts / config.maxFailedAttempts : 0}
+                tone={exhausted ? "fall" : "lime"}
+              />
+            </div>
+            <div className="mt-2">
+              <Rail
+                label="Rung in run"
+                value={`${state.entry} / ${config.entries}`}
+                progress={config.entries > 0 ? state.entry / config.entries : 0}
+                tone="lime"
+              />
+            </div>
+            {cooldownLeft > 0 && <p className="mt-2 text-[10.5px] text-amber-200">Cooldown {cooldownLeft}s</p>}
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              <MicroStat label="Principal" value={`$${config.principal.toFixed(2)}`} />
+              <MicroStat label="Entries" value={`${config.entries}`} />
+            </div>
+            <button
+              type="button"
+              onClick={() => void call("reset")}
+              disabled={busy !== null}
+              className="btn btn-ghost mt-2.5 w-full !py-1.5 text-[11px]"
+            >
+              Reset ladder to principal
+            </button>
+            <p className="mt-1.5 text-[9.5px] leading-relaxed text-slate-600">
+              A reset clears the attempt budget and returns to entry 1. It does not undo a loss.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* open leg + tape */}
+      {desk.openLeg && (
+        <div className="mt-4 rounded-2xl border border-lime/25 bg-lime/[0.04] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-semibold text-lime">
+              Entry {state.entry} open · {desk.openLeg.contractType} {desk.openLeg.symbol}
+            </p>
+            <p className="mono text-[11px] text-slate-400">
+              ${desk.openLeg.stake.toFixed(2)} @ barrier {desk.openLeg.barrier?.toFixed(2) ?? "—"}
+            </p>
+          </div>
+        </div>
+      )}
+
+      <div className="mt-4 rounded-2xl border border-white/8 bg-ink-850/50 p-4">
+        <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">Ladder tape</p>
+        {desk.legs.length === 0 ? (
+          <p className="mt-2 text-[11.5px] text-slate-500">No entries yet. Start the ladder to place entry 1.</p>
+        ) : (
+          <div className="mt-2 overflow-x-auto">
+            <table className="w-full text-[11.5px]">
+              <thead className="text-[9.5px] uppercase tracking-[0.1em] text-slate-500">
+                <tr>
+                  <th className="px-2 py-1.5 text-left">#</th>
+                  <th className="px-2 py-1.5 text-left">Mode</th>
+                  <th className="px-2 py-1.5 text-left">Type</th>
+                  <th className="px-2 py-1.5 text-right">Stake</th>
+                  <th className="px-2 py-1.5 text-right">Barrier</th>
+                  <th className="px-2 py-1.5 text-right">Profit</th>
+                  <th className="px-2 py-1.5 text-left">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {desk.legs.map((leg) => (
+                  <tr key={leg.id} className="border-t border-white/6">
+                    <td className="px-2 py-1.5 text-slate-500">{leg.id}</td>
+                    <td className="px-2 py-1.5 uppercase text-slate-400">{leg.mode}</td>
+                    <td className={`px-2 py-1.5 font-semibold ${leg.contractType === "ONETOUCH" ? "text-emerald-300" : "text-sky-300"}`}>
+                      {leg.contractType === "ONETOUCH" ? "Touch" : "No Touch"}
+                    </td>
+                    <td className="mono px-2 py-1.5 text-right text-slate-300">${leg.stake.toFixed(2)}</td>
+                    <td className="mono px-2 py-1.5 text-right text-slate-400">{leg.barrier?.toFixed(2) ?? "—"}</td>
+                    <td className={`mono px-2 py-1.5 text-right ${leg.profit == null ? "text-slate-500" : leg.profit >= 0 ? "text-rise" : "text-fall"}`}>
+                      {leg.profit == null ? "—" : `${leg.profit >= 0 ? "+" : ""}$${leg.profit.toFixed(2)}`}
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[9.5px] font-semibold uppercase ${
+                          leg.status === "won"
+                            ? "bg-rise/15 text-rise"
+                            : leg.status === "lost"
+                              ? "bg-fall/15 text-fall"
+                              : leg.status === "failed"
+                                ? "bg-rose-500/15 text-rose-300"
+                                : "bg-white/8 text-slate-400"
+                        }`}
+                      >
+                        {leg.status}
+                      </span>
+                      {leg.error && <span className="ml-1.5 text-[9.5px] text-rose-300">{leg.error}</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

@@ -23,7 +23,7 @@
  * be no session counters and therefore no way for the stop-loss to ever fire.
  */
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { accounts, events, runtime, touchConfig, touchRuntime, trades } from "@/db/schema";
 import type { Account, TouchConfig, TouchRuntime } from "@/db/schema";
@@ -75,6 +75,18 @@ export type TouchGate = {
 /* ------------------------------------------------------------------ */
 /* Rows                                                                */
 /* ------------------------------------------------------------------ */
+
+/**
+ * The second bot's strategy name in `trades`.
+ *
+ * Deliberately NOT "touch": both bots buy ONETOUCH/NOTOUCH contracts, but they
+ * are separate runs with separate ledgers and their own settlement and counting.
+ * Sharing the strategy value would let each engine settle the other's legs — the
+ * Touch engine would apply a ladder leg's P&L to its own consecutive-loss rail,
+ * and a ladder reset would be invisible. Every Touch query therefore excludes it
+ * explicitly.
+ */
+export const COMPOUND_STRATEGY = "touch-compound";
 
 export async function ensureTouchRows(): Promise<{ config: TouchConfig; state: TouchRuntime }> {
   await db.insert(touchConfig).values({ id: 1 }).onConflictDoNothing();
@@ -229,7 +241,12 @@ async function settlePaperLegs(): Promise<void> {
   const open = await db
     .select()
     .from(trades)
-    .where(and(eq(trades.strategy, "touch"), eq(trades.mode, "paper"), eq(trades.status, "open")))
+    // `ne` guards the second bot: the ladder writes strategy "touch-compound",
+    // and a Touch cycle that settled those legs would grade them against the
+    // wrong run — and worse, feed their P&L into this engine's counters.
+    .where(
+      and(eq(trades.strategy, "touch"), ne(trades.strategy, COMPOUND_STRATEGY), eq(trades.mode, "paper"), eq(trades.status, "open")),
+    )
     .limit(20);
   if (open.length === 0) return;
 
@@ -268,7 +285,7 @@ async function settleFundedLegs(): Promise<void> {
   const open = await db
     .select()
     .from(trades)
-    .where(and(eq(trades.strategy, "touch"), eq(trades.status, "open")))
+    .where(and(eq(trades.strategy, "touch"), ne(trades.strategy, COMPOUND_STRATEGY), eq(trades.status, "open")))
     .limit(20);
   if (open.length === 0) return;
 
@@ -426,7 +443,7 @@ async function executeTouchCycle(trigger: "auto" | "manual"): Promise<TouchEngin
   const openLegs = await db
     .select({ id: trades.id })
     .from(trades)
-    .where(and(eq(trades.strategy, "touch"), eq(trades.status, "open")));
+    .where(and(eq(trades.strategy, "touch"), ne(trades.strategy, COMPOUND_STRATEGY), eq(trades.status, "open")));
 
   const gate = evaluateTouchGate(config, state, {
     openLegs: openLegs.length,
@@ -852,7 +869,7 @@ export async function getTouchDeskState(): Promise<TouchDeskState> {
   const legRows = await db
     .select()
     .from(trades)
-    .where(eq(trades.strategy, "touch"))
+    .where(and(eq(trades.strategy, "touch"), ne(trades.strategy, COMPOUND_STRATEGY)))
     .orderBy(desc(trades.id))
     .limit(500);
 
