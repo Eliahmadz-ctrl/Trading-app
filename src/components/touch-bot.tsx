@@ -39,7 +39,25 @@ type Cycle = {
 const pct = (v: number, d = 1) => `${(v * 100).toFixed(d)}%`;
 
 
-export function TouchBot() {
+export type TouchBotAccount = {
+  id: number;
+  loginId: string;
+  currency: string;
+  balance: number;
+  accountType: string;
+  status: string;
+};
+
+/**
+ * Accounts arrive as a prop rather than being fetched here.
+ *
+ * The first version fetched `/api/bot` and read `body.accounts` — but that
+ * endpoint nests them at `body.state.accounts`, so the list silently came back
+ * empty and the interlock had no account to name. A prop from the console that
+ * already holds the state cannot drift out of shape, and it saves a round trip
+ * on a page that polls.
+ */
+export function TouchBot({ accounts }: { accounts: TouchBotAccount[] }) {
   const [symbol, setSymbol] = useState("R_100");
   const [minutes, setMinutes] = useState(2);
   const [stake, setStake] = useState(1);
@@ -48,8 +66,18 @@ export function TouchBot() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [armed, setArmed] = useState(false);
-  const [accountId, setAccountId] = useState<number | null>(null);
-  const [accounts, setAccounts] = useState<Array<{ id: number; loginId: string; currency: string; balance: number; accountType: string; status: string }>>([]);
+  const [accountId, setAccountId] = useState<number | null>(
+    () => accounts.find((account) => account.status === "connected")?.id ?? accounts[0]?.id ?? null,
+  );
+
+  // Keep the selection valid without an effect: a stored id that no longer exists
+  // falls back to the connected account at render time.
+  const selectedAccount =
+    accounts.find((account) => account.id === accountId) ??
+    accounts.find((account) => account.status === "connected") ??
+    accounts[0] ??
+    null;
+  const effectiveAccountId = selectedAccount?.id ?? null;
 
   const run = useCallback(
     async (execute: boolean) => {
@@ -62,7 +90,16 @@ export function TouchBot() {
             ? {
                 method: "POST",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ symbol, minutes, stake, minClearance: minClearance / 100, execute: true, accountId }),
+                body: JSON.stringify({
+                  symbol,
+                  minutes,
+                  stake,
+                  minClearance: minClearance / 100,
+                  execute: true,
+                  // Send the account actually selected, not a raw state value that
+                  // may still be null while a valid fallback is being displayed.
+                  accountId: effectiveAccountId,
+                }),
               }
             : { cache: "no-store" },
         );
@@ -75,32 +112,8 @@ export function TouchBot() {
         setBusy(false);
       }
     },
-    [symbol, minutes, stake, minClearance, accountId],
+    [symbol, minutes, stake, minClearance, effectiveAccountId],
   );
-
-  // The execute path needs an explicit account, so the panel has to know which
-  // accounts exist. Reading them from the console state keeps one source of truth.
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const response = await fetch("/api/bot", { cache: "no-store" });
-        const body = (await response.json()) as {
-          accounts?: Array<{ id: number; loginId: string; currency: string; balance: number; accountType: string; status: string }>;
-        };
-        if (cancelled) return;
-        const list = body.accounts ?? [];
-        setAccounts(list);
-        const first = list.find((account) => account.status === "connected") ?? list[0];
-        if (first) setAccountId(first.id);
-      } catch {
-        /* the panel still works in dry-run without an account */
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -292,71 +305,6 @@ export function TouchBot() {
             </div>
           )}
 
-          {/* execution interlock */}
-          <div className="mt-4 rounded-xl border border-white/8 bg-black/20 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-[10px] font-semibold uppercase tracking-[0.09em] text-slate-500">
-                  Execution interlock
-                </p>
-                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-                  {tradeable
-                    ? "A dry run has qualified this setup. Arming places ONE order, sized to the quoted stake."
-                    : "The interlock stays locked until a dry run actually returns a qualified trade."}
-                </p>
-                {cycle.decision.action === "trade" && (
-                  <p className="mt-1 text-[10.5px] text-slate-500">
-                    Order stake <strong className="text-slate-300">{cycle.decision.plan.fixedStake?.toFixed(2) ?? stake}</strong>{" "}
-                    {accounts.length > 0 ? "· to the account below" : "· connect an account to execute"}
-                  </p>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                {accounts.length > 0 && (
-                  <select
-                    aria-label="Account"
-                    className="rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-[11px] text-white"
-                    onChange={(event) => setAccountId(Number(event.target.value))}
-                    value={accountId ?? ""}
-                  >
-                    {accounts.map((account) => (
-                      <option key={account.id} value={account.id}>
-                        {account.loginId} · {account.accountType} · {account.balance.toFixed(2)} {account.currency}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <button
-                  className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-[11px] text-slate-200 disabled:opacity-40"
-                  disabled={!tradeable || busy}
-                  onClick={() => setArmed((value) => !value)}
-                  type="button"
-                >
-                  {armed ? "Disarm" : "Arm"}
-                </button>
-                <button
-                  className="rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-3 py-1.5 text-[11px] font-semibold text-emerald-200 disabled:opacity-40"
-                  disabled={!tradeable || !armed || busy}
-                  onClick={() => void run(true)}
-                  type="button"
-                >
-                  Place one order
-                </button>
-              </div>
-            </div>
-            {cycle.executed && (
-              <p className="mt-2 rounded-lg border border-emerald-400/25 bg-emerald-400/[0.06] p-2 text-[11px] text-emerald-200">
-                Placed contract {cycle.executed.contractId} · stake {cycle.executed.stake} · payout{" "}
-                {cycle.executed.payout ?? "—"}
-              </p>
-            )}
-            {cycle.mode === "execute" && !cycle.executed && cycle.error && (
-              <p className="mt-2 rounded-lg border border-rose-400/25 bg-rose-400/[0.06] p-2 text-[11px] text-rose-200">
-                {cycle.error}
-              </p>
-            )}
-          </div>
-
           <p className="mt-3 text-[10.5px] leading-relaxed text-slate-500">
             Modelled probabilities come from a single-sigma reflection-principle model. Deriv prices the same
             barrier from its own volatility surface, so a positive clearance means the model disagrees with the
@@ -365,6 +313,79 @@ export function TouchBot() {
           </p>
         </>
       )}
+
+      {/* Execution interlock. Deliberately NOT gated on a successful cycle: the
+            account it would use is exactly what you want to see when the feed is
+            down and nothing qualifies, so hiding it there answers the wrong
+            question. */}
+      <div className="mt-4 rounded-xl border border-white/8 bg-black/20 p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-[0.09em] text-slate-500">
+              Execution interlock
+            </p>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+              {tradeable
+                ? "A dry run has qualified this setup. Arming places ONE order, sized to the quoted stake."
+                : "The interlock stays locked until a dry run actually returns a qualified trade."}
+            </p>
+            {cycle?.decision.action === "trade" && (
+              <p className="mt-1 text-[10.5px] text-slate-500">
+                Order stake <strong className="text-slate-300">{cycle.decision.plan.fixedStake?.toFixed(2) ?? stake}</strong>{" "}
+                {selectedAccount ? `· ${selectedAccount.loginId} (${selectedAccount.accountType})` : "· connect a Deriv account to execute"}
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {accounts.length > 0 && (
+              <select
+                aria-label="Account"
+                className="rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-[11px] text-white"
+                onChange={(event) => setAccountId(Number(event.target.value))}
+                value={accountId ?? ""}
+              >
+                {accounts.map((account) => (
+                  <option key={account.id} value={account.id}>
+                    {account.loginId} · {account.accountType} · {account.balance.toFixed(2)} {account.currency}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-[11px] text-slate-200 disabled:opacity-40"
+              disabled={!tradeable || busy}
+              onClick={() => setArmed((value) => !value)}
+              type="button"
+            >
+              {armed ? "Disarm" : "Arm"}
+            </button>
+            <button
+              className="rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-3 py-1.5 text-[11px] font-semibold text-emerald-200 disabled:opacity-40"
+              disabled={!tradeable || !armed || busy || !selectedAccount}
+              onClick={() => void run(true)}
+              type="button"
+            >
+              Place one order
+            </button>
+          </div>
+        </div>
+        {tradeable && !selectedAccount && (
+          <p className="mt-2 rounded-lg border border-amber-400/25 bg-amber-400/[0.06] p-2 text-[11px] text-amber-200">
+            No Deriv account is connected, so execution is disabled. The dry run above still works.
+          </p>
+        )}
+        {cycle?.executed && (
+          <p className="mt-2 rounded-lg border border-emerald-400/25 bg-emerald-400/[0.06] p-2 text-[11px] text-emerald-200">
+            Placed contract {cycle.executed.contractId} · stake {cycle.executed.stake} · payout{" "}
+            {cycle.executed.payout ?? "—"}
+          </p>
+        )}
+        {cycle?.mode === "execute" && !cycle.executed && cycle.error && (
+          <p className="mt-2 rounded-lg border border-rose-400/25 bg-rose-400/[0.06] p-2 text-[11px] text-rose-200">
+            {cycle.error}
+          </p>
+        )}
+      </div>
     </section>
   );
 }

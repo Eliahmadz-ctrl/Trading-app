@@ -1094,7 +1094,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
       <ExpectancyLedger buckets={state.ledger ?? []} />
           <ContractCatalogue />
           <TouchAnalyser />
-          <TouchBot />
+          <TouchBot accounts={state.accounts} />
     </div>
   );
 }
