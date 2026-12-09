@@ -16,7 +16,7 @@ import { useCallback, useEffect, useState } from "react";
  */
 
 type Decision =
-  | { action: "trade"; reason: string; plan: { side: string; barrier: number; distancePct: number; modelledProbability: number; breakEven: number; clearance: number; expectedValue: number; payoutRate: number; fixedStake: number; modelBias?: string } }
+  | { action: "trade"; reason: string; plan: { side: string; barrier: number; distancePct: number; modelledProbability: number; breakEven: number; clearance: number; expectedValue: number; payoutRate: number; fixedStake: number; modelBias?: string; rungs?: number; qualifying?: number; policy?: string; nearestQuoted?: { barrier: number; distancePct: number; modelledProbability: number } | null } }
   | { action: "skip"; reason: string };
 
 type Cycle = {
@@ -31,6 +31,11 @@ type Cycle = {
   quotedSides: { touch: number; notouch: number };
   decision: Decision;
   bestQuote: { side: string; barrier: number; payoutRate: number; distancePct: number; clearance: number; breakEven: number } | null;
+  neighbour: {
+    side: string; barrier: number; distancePct: number; payoutRate: number; breakEven: number;
+    modelledProbability: number; clearance: number; qualifies: boolean;
+  } | null;
+  ladder: { side: string | null; rungs: number; reason: string } | null;
   executed: { contractId: string; stake: number; payout: number | null } | null;
   error: string | null;
   mode?: string;
@@ -229,6 +234,15 @@ export function TouchBot({ accounts }: { accounts: TouchBotAccount[] }) {
             ))}
           </div>
 
+          {cycle.ladder && (
+            <p className="mt-3 rounded-xl border border-white/8 bg-black/20 p-3 text-[11px] leading-relaxed text-slate-400">
+              <span className="text-[9.5px] font-semibold uppercase tracking-[0.09em] text-slate-500">
+                Ladder
+              </span>{" "}
+              {cycle.ladder.reason}
+            </p>
+          )}
+
           {cycle.breakEvenDistancePct && (
             <p className="mt-3 rounded-xl border border-white/8 bg-black/20 p-3 text-[11px] leading-relaxed text-slate-400">
               At the quoted payout, break-even is{" "}
@@ -257,6 +271,39 @@ export function TouchBot({ accounts }: { accounts: TouchBotAccount[] }) {
             </strong>{" "}
             {cycle.decision.reason}
           </div>
+
+          {tradeable && cycle.decision.action === "trade" && (
+            <div className="mt-2 rounded-xl border border-white/8 bg-black/20 p-3 text-[11px] leading-relaxed text-slate-400">
+              <p className="text-[9.5px] font-semibold uppercase tracking-[0.09em] text-slate-500">
+                Nearest barrier
+              </p>
+              <p className="mt-1">
+                Buying the <strong className="text-slate-200">nearest</strong> barrier that still clears your
+                margin: {cycle.decision.plan.qualifying ?? 0} of {cycle.decision.plan.rungs ?? 0} quoted rungs
+                qualified
+                {cycle.neighbour ? (
+                  <>
+                    , and the one inside it{" "}
+                    <strong className="text-slate-200">
+                      ({cycle.neighbour.distancePct.toFixed(3)}% away)
+                    </strong>{" "}
+                    {cycle.neighbour.qualifies ? "also qualified" : "did not"} — it models{" "}
+                    {pct(cycle.neighbour.modelledProbability)} against a{" "}
+                    {pct(cycle.neighbour.breakEven, 1)} break-even
+                    {cycle.neighbour.qualifies ? "" : " (inside the model's own error)"}
+                  </>
+                ) : (
+                  ", and no nearer rung was quoted"
+                )}
+                .
+              </p>
+              <p className="mt-1.5 text-slate-500">
+                A nearer barrier wins more often but pays less — Deriv prices the probability, so this is not
+                free edge. The rule can only pick the nearest rung that <em>itself</em> clears break-even by
+                your margin; if that is the closest one quoted, the bot will not trade at all.
+              </p>
+            </div>
+          )}
 
           {tradeable && cycle.decision.action === "trade" && cycle.decision.plan.modelBias === "optimistic" && (
             <p className="mt-2 rounded-xl border border-amber-400/25 bg-amber-400/[0.06] p-3 text-[11px] leading-relaxed text-amber-200">

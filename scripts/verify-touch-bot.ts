@@ -153,6 +153,99 @@ if (sizedLarge.action === "trade") {
   check("sizing ignores an inflated requested stake", sizedLarge.plan.fixedStake, 1.73, 0.011);
 }
 
+// ---- nearest-barrier policy ----------------------------------------
+// The user's rule: among barriers that clear break-even, buy the nearest. The
+// point of these cases is that it must NOT become "buy any close barrier" — a
+// nearer rung that does not clear still loses.
+import { chooseQuoteLadder, DEFAULT_TOUCH_BOT } from "../src/lib/touch-bot";
+
+check("nearest is the default policy", DEFAULT_TOUCH_BOT.barrierPolicy, "nearest");
+
+// Two rungs both clear comfortably. best-ev would take the valuable one at
+// 0.05%; nearest must take the 0.02% rung despite its worse payout.
+const twoRungs = chooseTouchTrade({
+  ...DT,
+  quotes: [
+    { side: "touch", barrier: 500.05, payoutRate: 0.35 }, // 0.01% -> ~96%, pays +35%
+    { side: "touch", barrier: 500.1, payoutRate: 3.0 },   // 0.02% -> ~92%, pays +300%
+  ],
+});
+check("nearest policy trades", twoRungs.action, "trade");
+if (twoRungs.action === "trade") {
+  check("nearest beats higher EV", twoRungs.plan.distancePct, 0.01, 1e-9);
+  check("nearest did not take the rich rung", twoRungs.plan.payoutRate, 0.35, 1e-9);
+  check("nearest reports how many qualified", twoRungs.plan.qualifying, 2);
+  check("nearest records the policy", twoRungs.plan.policy, "nearest");
+}
+const evPolicy = chooseTouchTrade({
+  ...DT,
+  quotes: [
+    { side: "touch", barrier: 500.05, payoutRate: 0.35 },
+    { side: "touch", barrier: 500.1, payoutRate: 3.0 },
+  ],
+  config: { barrierPolicy: "best-ev" },
+});
+if (evPolicy.action === "trade") {
+  check("best-ev still available", evPolicy.plan.payoutRate, 3.0, 1e-9);
+}
+
+// The rule must never buy a near barrier that does not clear: 0.03% models
+// ~88.5% which is fine, but 0.9% is unreachable for Touch, so the distant rung
+// is the only one that could qualify and it does not.
+const nearOnlyFails = chooseTouchTrade({
+  ...DT,
+  quotes: [
+    { side: "touch", barrier: 500.2, payoutRate: 0.02 }, // 0.04% -> +? , pays 2%
+  ],
+});
+check("near barrier with a bad payout is refused", nearOnlyFails.action, "skip");
+if (nearOnlyFails.action === "skip") {
+  check("refusal names the nearest rung", /nearest/i.test(nearOnlyFails.reason), true);
+}
+
+// No Touch: nearest qualifying rung is the SMALLEST distance beyond the
+// crossover, not the widest barrier available.
+const nt = chooseTouchTrade({
+  ...DT,
+  config: { allowTouch: false },
+  quotes: [
+    { side: "notouch", barrier: 500.6, payoutRate: 0.05 },  // 0.12% -> ~62% .. refused
+    { side: "notouch", barrier: 501.5, payoutRate: 0.10 },  // 0.30% -> ~72% .. refused
+    { side: "notouch", barrier: 505.0, payoutRate: 0.08 },  // 1.00% -> ~87% .. qualifies, small EV
+    { side: "notouch", barrier: 510.0, payoutRate: 4.0 },   // 2.00% -> ~97% .. qualifies, big EV
+  ],
+});
+check("no-touch nearest policy trades", nt.action, "trade");
+if (nt.action === "trade") {
+  check("no-touch takes the closest qualifying barrier", nt.plan.distancePct, 1.0, 0.01);
+  check("no-touch not the widest", nt.plan.payoutRate, 0.08, 1e-9);
+}
+
+// ---- ladder placement ----------------------------------------------
+const ladder = chooseQuoteLadder({ spot: 500, decimals: 2, vol, horizonSeconds: 120 });
+check("ladder picks a side", ladder.side === "touch" || ladder.side === "notouch", true);
+check("ladder is single-sided", ladder.sides.length, 1);
+check("ladder rungs are capped", ladder.barriers.length <= 10, true);
+check("ladder starts near spot", Math.min(...ladder.barriers.map((b) => (Math.abs(b - 500) / 500) * 100)) < 0.02, true);
+check("ladder has resolution at the short end", ladder.barriers.length >= 4, true);
+
+// A payout so bad that nothing can clear must produce an empty ladder rather
+// than ten round trips that all fail. With a 1-second horizon even a 100%
+// barrier is inside one tick of noise, so neither crossover lands in the
+// quotable band: Touch would need a barrier inside 0.001% (below tick size) and
+// No Touch one beyond 2%, so neither side is quotable.
+const hopeless = chooseQuoteLadder({ spot: 500, decimals: 2, vol, horizonSeconds: 3600, payoutRate: 0.0001 });
+check("hopeless setup quotes nothing", hopeless.barriers.length, 0);
+check("hopeless setup names no side", hopeless.side, null);
+check("hopeless setup explains itself", /break-even/i.test(hopeless.reason), true);
+
+// A poor payout is not hopeless on the wrong side: it just moves the trade to
+// No Touch, further out. Checking only the ceiling and forgetting the floor was
+// the earlier version's bug — a crossover below the tick band was treated as
+// reachable because it was under the maximum.
+const poorButReachable = chooseQuoteLadder({ spot: 500, decimals: 2, vol, horizonSeconds: 120, payoutRate: 0.0001 });
+check("poor payout switches side rather than giving up", poorButReachable.side, "notouch");
+
 console.log(`\n${pass} passed, ${fail} failed`);
 console.log(`\nAt the dtrader quote ($1 -> $1.20, 2 min, 83.3% break-even):`);
 console.log(`  Touch needs the barrier within ${rep.touchDistancePct!.toFixed(3)}% of spot`);

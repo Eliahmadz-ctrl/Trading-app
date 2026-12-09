@@ -256,6 +256,13 @@ export function TouchAnalyser() {
                 A closer barrier is easier to touch but pays less — Deriv prices the probability. This is the
                 distance at which those two effects cancel, given the measured volatility.
               </p>
+              <p className="mt-2 border-t border-white/6 pt-2 text-[11px] leading-relaxed text-slate-300">
+                <strong className="font-semibold text-white">Which barrier to trade.</strong> The bot buys the{" "}
+                <em>nearest</em> barrier that still clears this break-even by the margin you set — the highest
+                win probability available at a quoted price. It cannot buy the nearest barrier overall unless
+                that rung pays enough on its own, and it usually does not: closer in, Deriv cuts the payout
+                faster than the win probability rises. If no quoted rung clears, it does not trade at all.
+              </p>
             </div>
           )}
 

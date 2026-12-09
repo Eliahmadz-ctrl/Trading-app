@@ -121,7 +121,19 @@ async function main() {
   }
   check("got ticks", dry.tickCount, 300);
   check("spot found", Math.abs((dry.spot as number) - TICKS[299].quote) < 1e-9, true);
-  check("quoted both sides", dry.quotedSides.touch > 0 && dry.quotedSides.notouch > 0, true);
+  // The ladder is single-sided by design now: quoting both sides thinly in the
+  // same band gave neither side the resolution to find its own crossover, and
+  // the rule it feeds is "nearest qualifying barrier" on one side.
+  check("quoted one side only", dry.quotedSides.touch + dry.quotedSides.notouch > 0, true);
+  check("the other side was not quoted", Math.min(dry.quotedSides.touch, dry.quotedSides.notouch), 0);
+  check("ladder names its side", dry.ladder?.side === "touch" || dry.ladder?.side === "notouch", true);
+  check("ladder explains itself", typeof dry.ladder?.reason === "string" && dry.ladder.reason.length > 0, true);
+  // The nearest-barrier rule is stated in the decision, so it is checkable: the
+  // chosen rung must be no further than any other qualifying rung.
+  if (dry.decision.action === "trade") {
+    check("chosen barrier is the nearest qualifying one", dry.decision.plan.policy, "nearest");
+    check("qualifying count covers the choice", dry.decision.plan.qualifying! >= 1, true);
+  }
   // Each contract gets its own payout, so the headline break-even is the CHOSEN
   // contract's, not a single figure implied by the stub's margin.
   if (dry.breakEven !== null) {

@@ -42,6 +42,26 @@ import {
 
 export type TouchSide = "touch" | "notouch";
 
+/**
+ * Which qualifying barrier to buy when more than one clears the hurdle.
+ *
+ *   nearest — the smallest barrier distance that still clears. Same money as the
+ *             others in the qualifying set (or less), but the highest chance of
+ *             winning: on Touch the nearest rung has the highest touch
+ *             probability; on No Touch the nearest rung that still qualifies has
+ *             the highest no-touch probability of any qualifying rung. A
+ *             nearer win also settles sooner in practice, which shortens
+ *             exposure.
+ *   best-ev — the largest modelled expected value, which is what the bot did
+ *             before this was configurable.
+ *
+ * The distinction matters because expected value and win probability are not the
+ * same question. When the model is optimistic — which is exactly what it is on
+ * Touch, because it assumes continuous monitoring of sampled ticks — a low-EV
+ * high-probability bet is the safer error of the two.
+ */
+export type TouchBarrierPolicy = "nearest" | "best-ev";
+
 /** How much modelled edge over break-even the bot insists on before trading. */
 export type TouchPlan = {
   side: TouchSide;
@@ -86,6 +106,23 @@ export type TouchPlan = {
    * is conservative. This bias is systematic, not noise, and it is the main
    * reason a positive clearance should be treated as a hypothesis.
    */
+  /**
+   * Which side's ladder was searched, and how many rungs were offered.
+   *
+   * Only the chosen side's barriers are quoted in a cycle, so the nearest-
+   * distance policy can walk all the way down. Quoting both sides would either
+   * double the round trips or halve how fine the ladder is — and a ladder that
+   * stops at 0.02% when the decision lives at 0.01% silently answers the wrong
+   * question.
+   */
+  /** Number of barrier rungs quoted on that side. */
+  rungs: number;
+  /** How many of those rungs cleared the hurdle. */
+  qualifying: number;
+  /** How the winning rung was selected. */
+  policy: TouchBarrierPolicy;
+  /** The nearest barrier quoted on this side, for contrast with the one chosen. */
+  nearestQuoted: { barrier: number; distancePct: number; modelledProbability: number; breakEven: number | null } | null;
   modelBias: "optimistic" | "conservative";
 };
 
@@ -115,6 +152,8 @@ export type TouchBotConfig = {
    * where being approximately right wins.
    */
   minWinProbability: number;
+  /** Which qualifying barrier to buy. Defaults to the nearest. */
+  barrierPolicy: TouchBarrierPolicy;
 };
 
 export const DEFAULT_TOUCH_BOT: TouchBotConfig = {
@@ -124,6 +163,7 @@ export const DEFAULT_TOUCH_BOT: TouchBotConfig = {
   allowTouch: true,
   allowNoTouch: true,
   minWinProbability: 0.5,
+  barrierPolicy: "nearest",
 };
 
 /**
@@ -180,7 +220,8 @@ export function chooseTouchTrade(input: {
     return { action: "skip", reason: "Deriv quoted no Touch or No Touch contract at this horizon" };
   }
 
-  const candidates: TouchPlan[] = [];
+  type Candidate = Omit<TouchPlan, "rungs" | "qualifying" | "policy" | "nearestQuoted">;
+  const candidates: Candidate[] = [];
 
   for (const quote of input.quotes) {
     if (quote.side === "touch" && !config.allowTouch) continue;
@@ -252,28 +293,69 @@ export function chooseTouchTrade(input: {
     if (Math.abs(byEv) > 1e-9) return byEv;
     return b.modelledProbability - a.modelledProbability;
   });
-  const best = candidates[0];
 
-  if (best.clearance < config.minClearance) {
+  // Among the contracts that qualify on their own economics, prefer the nearest
+  // barrier.
+  //
+  // Ordering the qualifying set by distance and taking the first is the same
+  // thing as minimising distance over that set, and it is stated that way on
+  // purpose: the barrier's stated distance is the number the user is choosing on,
+  // so the rule should be readable in those terms and not merely agree with them
+  // by coincidence of how the sort happens to be written.
+  //
+  // This does not loosen the hurdle. A nearer rung still has to clear break-even
+  // by minClearance on its own quote, and Deriv pays less for it — the qualifying
+  // set is often exactly one rung, in which case the policy changes nothing. It
+  // changes the choice when several rungs qualify, and there the higher win
+  // probability is the cheaper way to be wrong.
+  const byDistance = [...candidates].sort((a, b) => a.distanceRatio - b.distanceRatio);
+  const qualified = byDistance.filter((candidate) => candidate.clearance >= config.minClearance);
+  const best =
+    config.barrierPolicy === "nearest"
+      ? qualified[0]
+      : [...qualified].sort((a, b) => b.expectedValue - a.expectedValue)[0];
+
+  if (!best) {
+    // Nothing cleared. Report against the best-available quote in distance order
+    // so the refusal names the rung the operator would have picked.
+    const closest = byDistance[0];
+    const byEv = candidates[0];
     return {
       action: "skip",
       reason:
-        `Best available quote clears break-even by only ${(best.clearance * 100).toFixed(2)} points ` +
-        `(needs ${(config.minClearance * 100).toFixed(1)}). ${best.side === "touch" ? "Touch" : "No Touch"} at ` +
-        `${best.distancePct.toFixed(3)}% models ${(best.modelledProbability * 100).toFixed(1)}% against a ` +
-        `${(best.breakEven * 100).toFixed(1)}% break-even — inside the model's own error, so not a trade.`,
-      detail: { best },
+        `No quoted barrier cleared break-even by ${(config.minClearance * 100).toFixed(1)} points. ` +
+        `The nearest, ${closest.side === "touch" ? "Touch" : "No Touch"} at ${closest.distancePct.toFixed(3)}%, ` +
+        `models ${(closest.modelledProbability * 100).toFixed(1)}% against a ` +
+        `${(closest.breakEven * 100).toFixed(1)}% break-even ` +
+        `(${closest.clearance >= 0 ? "+" : ""}${(closest.clearance * 100).toFixed(2)} points). ` +
+        `The best on expectancy clears by ${(byEv.clearance * 100).toFixed(2)} points. ` +
+        "Both are inside the model's own error, so this is not a trade.",
+      detail: { nearest: closest, bestEv: byEv, quotes: candidates.length },
     };
   }
 
+  const nearestSide = byDistance.find((candidate) => candidate.side === best.side) ?? best;
+
   return {
     action: "trade",
-    plan: best,
+    plan: {
+      ...best,
+      rungs: input.quotes.length,
+      qualifying: qualified.length,
+      policy: config.barrierPolicy,
+      nearestQuoted: {
+        barrier: nearestSide.barrier,
+        distancePct: nearestSide.distancePct,
+        modelledProbability: nearestSide.modelledProbability,
+        breakEven: nearestSide.breakEven,
+      },
+    },
     reason:
       `${best.side === "touch" ? "Touch" : "No Touch"} at ${best.distancePct.toFixed(3)}% from spot ` +
       `(${best.barrier}) models ${(best.modelledProbability * 100).toFixed(1)}% against a ` +
       `${(best.breakEven * 100).toFixed(1)}% break-even: +${(best.clearance * 100).toFixed(1)} points clearance, ` +
       `EV ${(best.expectedValue * 100).toFixed(2)}% per trade. ` +
+      `${qualified.length} of ${input.quotes.length} quoted rungs qualified; this is the nearest of them. ` +
       `Treat the clearance as a hypothesis, not a result: the model is ${best.modelBias} on this side ` +
       `because it assumes continuous monitoring and real ticks are sampled.`,
   };
@@ -287,7 +369,7 @@ export function chooseTouchTrade(input: {
  * beyond break-even, because the whole decision lives in that range and a probe
  * set that misses it would produce a confident "no trade" for the wrong reason.
  */
-export function probeBarriers(spot: number, decimals: number, distancesPct = [0.02, 0.04, 0.06, 0.1, 0.15, 0.25]): number[] {
+export function probeBarriers(spot: number, decimals: number, distancesPct = [0.01, 0.015, 0.02, 0.03, 0.04, 0.06, 0.1, 0.15, 0.25]): number[] {
   const out = new Set<number>();
   for (const pct of distancesPct) {
     const offset = spot * (pct / 100);
@@ -295,6 +377,96 @@ export function probeBarriers(spot: number, decimals: number, distancesPct = [0.
     out.add(roundToSymbol(spot - offset, decimals));
   }
   return [...out].filter((level) => level > 0);
+}
+
+/**
+ * Choose ONE side's ladder: the nearest rungs first, on the side where the
+ * nearest barrier can clear break-even.
+ *
+ * The previous cycle quoted both sides at 12 barriers each — 24 round trips —
+ * and each side got a coarse ladder starting at 0.02%. That is the opposite of
+ * what a "nearest qualifying barrier" rule needs: the decision lives at the
+ * short end, where a Touch barely clears its hurdle (a few tenths of a percent)
+ * and a No Touch starts to clear further out, so quoting both sides thinly in the
+ * same band gave neither side the resolution to find its own crossover.
+ *
+ * `sides` is empty when the measured volatility cannot clear break-even on
+ * either side within the distance band — in which case nothing is quoted and the
+ * refusal says why, instead of spending 24 round trips to discover it.
+ */
+export function chooseQuoteLadder(input: {
+  spot: number;
+  decimals: number;
+  vol: VolatilityEstimate;
+  horizonSeconds: number;
+  /** Reference payout rate, only used to place the ladder. Defaults to +20%. */
+  payoutRate?: number;
+  maxRungs?: number;
+}): {
+  side: TouchSide | null;
+  sides: TouchSide[];
+  barriers: number[];
+  breakEven: number;
+  /** Distance at which each side would break even at the reference payout. */
+  breakEvenDistancePct: { touch: number; notouch: number };
+  reason: string;
+} {
+  const breakEven = 1 / (1 + (input.payoutRate ?? 0.2));
+  const report = touchBreakEvenReport(input.vol, input.horizonSeconds, input.payoutRate ?? 0.2);
+  const touchPct = report.touchDistancePct;
+  const notouchPct = report.notouchDistancePct;
+
+  const all = probeBarriers(input.spot, input.decimals)
+    .map((barrier) => ({ barrier, distancePct: (Math.abs(barrier - input.spot) / input.spot) * 100 }))
+    .filter((rung) => rung.distancePct >= DEFAULT_TOUCH_BOT.minDistancePct && rung.distancePct <= DEFAULT_TOUCH_BOT.maxDistancePct)
+    .sort((a, b) => a.distancePct - b.distancePct);
+
+  // A short side's crossover is a ceiling: Touch only qualifies nearer than it.
+  // A long side's is a floor: No Touch only qualifies beyond it. Prefer whichever
+  // crossover actually lands inside the quotable band.
+  //
+  // Both bounds are checked, and the lower one is the one that matters for a bad
+  // payout: at a +0.01% payout Touch breaks even at 99.99%, which requires a
+  // barrier closer than the symbol can quote. Quoting there returns ten
+  // rejections and reads as a venue outage rather than an unprofitable setup.
+  const minPct = DEFAULT_TOUCH_BOT.minDistancePct;
+  const maxPct = DEFAULT_TOUCH_BOT.maxDistancePct;
+  const touchFits = touchPct !== null && touchPct >= minPct && touchPct <= maxPct;
+  const notouchFits = notouchPct !== null && notouchPct >= minPct && notouchPct <= maxPct;
+  const side: TouchSide | null = touchFits ? "touch" : notouchFits ? "notouch" : null;
+
+  if (side === null) {
+    return {
+      side: null,
+      sides: [],
+      barriers: [],
+      breakEven,
+      breakEvenDistancePct: { touch: touchPct ?? 0, notouch: notouchPct ?? 0 },
+      reason:
+        `At a ${(breakEven * 100).toFixed(1)}% break-even neither side can clear within the quotable ` +
+        `${minPct}–${maxPct}% band: Touch would need the barrier at ` +
+        `${touchPct === null ? "an unreachable distance" : `${touchPct.toFixed(3)}%`} and No Touch at ` +
+        `${notouchPct === null ? "an unreachable distance" : `${notouchPct.toFixed(3)}%`}. ` +
+        "Nothing was quoted, because quoting barriers the maths has already ruled out only wastes round trips.",
+    };
+  }
+
+  // Keep the short end of whichever side: the nearest rungs are where its
+  // crossover lives, and quoting far rungs it cannot win is wasted round trips.
+  const maxRungs = Math.min(10, Math.max(4, input.maxRungs ?? 8));
+  const barriers = all.slice(0, maxRungs).map((rung) => rung.barrier);
+
+  return {
+    side,
+    sides: [side],
+    barriers,
+    breakEven,
+    breakEvenDistancePct: { touch: touchPct ?? 0, notouch: notouchPct ?? 0 },
+    reason:
+      `Quoting ${side === "touch" ? "Touch" : "No Touch"} on its nearest ${barriers.length} barriers: at this ` +
+      `break-even, ${side === "touch" ? "Touch needs the barrier inside" : "No Touch needs it beyond"} ` +
+      `${(side === "touch" ? touchPct : notouchPct)?.toFixed(3)}% of spot, which is where the ladder is placed.`,
+  };
 }
 
 /**
@@ -409,6 +581,27 @@ export type TouchCycleResult = {
     clearance: number;
     breakEven: number;
   } | null;
+  /**
+   * The nearest neighbour of the chosen barrier, on the same side.
+   *
+   * The analysis panel reports both the nearest qualifying barrier and the one
+   * inside it, because they usually disagree — the rung inside is easier to win
+   * and pays less, and at some point it stops clearing break-even. Showing only
+   * the chosen rung hides that the trade sits on a knife edge between "closer"
+   * and "not worth it".
+   */
+  neighbour: {
+    side: TouchSide;
+    barrier: number;
+    distancePct: number;
+    payoutRate: number;
+    breakEven: number;
+    modelledProbability: number;
+    clearance: number;
+    qualifies: boolean;
+  } | null;
+  /** Which side the ladder was placed on, and why. */
+  ladder: { side: TouchSide | null; rungs: number; reason: string } | null;
   executed: { contractId: string; stake: number; payout: number | null } | null;
   error: string | null;
 };
@@ -442,6 +635,8 @@ export async function runTouchCycle(input: {
     quotedSides: { touch: 0, notouch: 0 },
     decision: { action: "skip", reason: "cycle did not run" },
     bestQuote: null,
+    neighbour: null,
+    ladder: null,
     executed: null,
     error: null,
   };
@@ -462,7 +657,12 @@ export async function runTouchCycle(input: {
 
   const decimals = symbolDecimals(ticks);
   const horizonSeconds = input.durationMinutes * 60;
-  const barriers = probeBarriers(spot, decimals);
+
+  // Place the ladder on the side whose crossover is reachable, at the short end
+  // where that crossover lives. Each rung is a round trip, so the ladder is
+  // shaped by the maths rather than fixed at a dozen barriers per side.
+  const ladder = chooseQuoteLadder({ spot, decimals, vol, horizonSeconds });
+  const barriers = ladder.barriers;
 
   let quotes: TouchQuoteResult[] = [];
   try {
@@ -474,6 +674,7 @@ export async function runTouchCycle(input: {
       durationMinutes: input.durationMinutes,
       currency: input.account?.currency,
       barriers,
+      sides: ladder.sides,
     });
   } catch (caught) {
     return {
@@ -526,6 +727,37 @@ export async function runTouchCycle(input: {
     }
   }
 
+  // The rung immediately inside the chosen barrier, on the same side. This is the
+  // answer to "you said nearest — why not nearer?", so it has to be reported
+  // whether or not it qualifies.
+  let neighbour: TouchCycleResult["neighbour"] = null;
+  if (decision.action === "trade") {
+    const chosen = decision.plan;
+    const inner = priced
+      .filter((quote) => quote.side === chosen.side)
+      .map((quote) => {
+        const ratio = Math.abs(quote.barrier - spot) / spot;
+        const pTouch = touchProbability(ratio, vol.perSecond, horizonSeconds);
+        if (pTouch === null) return null;
+        const p = quote.side === "touch" ? pTouch : 1 - pTouch;
+        const breakEvenAtRung = 1 / (1 + (quote.payoutRate as number));
+        return {
+          side: quote.side,
+          barrier: quote.barrier,
+          distancePct: ratio * 100,
+          payoutRate: quote.payoutRate as number,
+          breakEven: breakEvenAtRung,
+          modelledProbability: p,
+          clearance: p - breakEvenAtRung,
+          qualifies: p - breakEvenAtRung >= 0.03,
+        };
+      })
+      .filter((rung): rung is NonNullable<typeof rung> => rung !== null)
+      .filter((rung) => rung.distancePct < chosen.distancePct - 1e-12)
+      .sort((a, b) => b.distancePct - a.distancePct);
+    neighbour = inner[0] ?? null;
+  }
+
   const chosenPayout = decision.action === "trade" ? decision.plan.payoutRate : bestQuote?.payoutRate ?? null;
   const report = chosenPayout === null ? null : touchBreakEvenReport(vol, horizonSeconds, chosenPayout);
 
@@ -546,6 +778,8 @@ export async function runTouchCycle(input: {
     },
     decision,
     bestQuote,
+    neighbour,
+    ladder: { side: ladder.side, rungs: ladder.barriers.length, reason: ladder.reason },
     executed: null,
   };
 
