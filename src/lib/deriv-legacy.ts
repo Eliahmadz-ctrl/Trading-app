@@ -45,7 +45,14 @@ function asNumber(value: unknown, fallback = 0): number {
 }
 
 function asString(value: unknown, fallback = ""): string {
-  return typeof value === "string" ? value : fallback;
+  // Deriv returns identifiers as numbers (`contract_id: 23227564179`), not strings.
+  // Accepting only strings meant a confirmed purchase was read as "no contract id":
+  // the trade was declared failed while the contract was live on Deriv, never
+  // recorded, and the engine immediately bought again because nothing was open.
+  // Identifiers are compared as text anyway, so narrowing a number loses nothing.
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return fallback;
 }
 
 /** One legacy v3 session with keep-alive and req_id correlation. */
