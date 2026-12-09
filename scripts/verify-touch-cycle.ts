@@ -9,6 +9,7 @@
 // exceeds it, and refuse when it does not.
 import wsPkg from "ws";
 import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
 import type { runTouchCycle as RunTouchCycle } from "../src/lib/touch-bot";
 
 // touch-bot pulls in deriv-v1, which captures DERIV_API_BASE at module load. The
@@ -195,6 +196,24 @@ async function main() {
     config: { minClearance: 0.99 },
   });
   check("impossible threshold refuses", strict.decision.action, "skip");
+
+  // ---- 7. paper mode must ask the bot for a decision, not an order ----
+  //
+  // A live bug, caught here rather than on the desk: `runTouchCycle` was called
+  // with `dryRun: !gate.allowed`, so in paper mode with the gate passing the bot
+  // was told to trade with no account attached. It refused — correctly — and the
+  // engine's paper branch only records a leg on a "trade" decision, so paper mode
+  // never opened one. The desk priced barriers flawlessly and stayed at 0 trades.
+  const engineSrc = readFileSync(new URL("../src/lib/touch-engine.ts", import.meta.url), "utf8");
+  check(
+    "paper mode is a dry run for the bot",
+    /dryRun:\s*!gate\.allowed\s*\|\|\s*gate\.mode === "paper"/.test(engineSrc),
+    true,
+  );
+  // A dry run must still produce a decision: the dry flag suppresses the order,
+  // not the analysis. If it suppressed the decision, paper mode would break again.
+  const paperCycle = await runTouchCycle({ symbol: "R_100", stake: 1, durationMinutes: 2, dryRun: true });
+  check("a dry cycle still decides", paperCycle.decision.action, "trade");
 
   console.log(`\n${pass} passed, ${fail} failed`);
   restStub.close();

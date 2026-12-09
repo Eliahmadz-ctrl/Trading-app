@@ -417,9 +417,15 @@ async function executeTouchCycle(trigger: "auto" | "manual"): Promise<TouchEngin
     symbol: config.symbol,
     stake: gate.stake,
     durationMinutes: config.durationMinutes,
-    // A dry run whenever the gate refuses: the measurement still happens, the
-    // order does not.
-    dryRun: !gate.allowed,
+    // A dry run whenever the gate refuses, AND whenever the mode is paper.
+    //
+    // `dryRun` is the bot's instruction not to place an order. In paper mode the
+    // *engine* records the leg from the decision, so the bot must still be dry —
+    // passing `!gate.allowed` alone told the bot to trade with no account
+    // attached, which it correctly refused, and the engine then saw a "skip"
+    // decision and recorded nothing. Paper mode never opened a leg at all: the
+    // desk sat at 0 trades while pricing barriers perfectly.
+    dryRun: !gate.allowed || gate.mode === "paper",
     config: {
       minClearance: config.minClearance,
       minWinProbability: config.minWinProbability,
