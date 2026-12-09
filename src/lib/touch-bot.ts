@@ -62,6 +62,19 @@ export type TouchPlan = {
   /** Volatility multiple needed to reach break-even. */
   requiredVolMultiple: number | null;
   payoutRate: number;
+  /** Total payout Deriv quoted, including the stake returned. */
+  payoutAmount: number | null;
+  /**
+   * The stake at which Deriv quotes this contract.
+   *
+   * Deriv prices these contracts at a fixed payout per contract, not
+   * proportionally: a $1.73 stake on a +20% contract returned $2.08 (a +20%
+   * profit), but a $1.00 stake on the same barrier returned $1.20 — a +20%
+   * profit too, yet a different ratio than a naive pro-rata reading suggests.
+   * Sizing to this figure is what makes the quoted percentage the percentage
+   * actually received.
+   */
+  fixedStake: number;
   /**
    * Known direction of the model's error, so a reader does not have to take the
    * clearance at face value.
@@ -150,7 +163,11 @@ export function chooseTouchTrade(input: {
     barrier: number;
     /** Profit rate on a win: 0.20 for a $1 → $1.20 quote. */
     payoutRate: number;
+    /** Total payout including stake, when known — used to derive fixedStake. */
+    payoutAmount?: number | null;
   }>;
+  /** The stake the caller intends to spend, for sizing to the quoted contract. */
+  stake?: number;
   config?: Partial<TouchBotConfig>;
 }): TouchDecision {
   const config: TouchBotConfig = { ...DEFAULT_TOUCH_BOT, ...input.config };
@@ -184,6 +201,15 @@ export function chooseTouchTrade(input: {
     const clearance = modelledProbability - breakEven;
     const expectedValue = modelledProbability * quote.payoutRate - (1 - modelledProbability);
 
+    // Deriv quotes a fixed total payout per contract. Back out the stake that
+    // produces exactly that quote, so the advertised percentage is the one
+    // actually received.
+    const requestedStake = input.stake ?? 1;
+    const fixedStake =
+      quote.payoutAmount && quote.payoutAmount > 0
+        ? quote.payoutAmount / (1 + quote.payoutRate)
+        : requestedStake;
+
     candidates.push({
       side: quote.side,
       contractType: quote.side === "touch" ? "ONETOUCH" : "NOTOUCH",
@@ -196,6 +222,8 @@ export function chooseTouchTrade(input: {
       expectedValue,
       requiredVolMultiple: requiredVolatilityMultiple(quote.side, distanceRatio, vol.perSecond, horizonSeconds, breakEven),
       payoutRate: quote.payoutRate,
+      payoutAmount: quote.payoutAmount ?? null,
+      fixedStake: Number(fixedStake.toFixed(2)),
       modelBias: quote.side === "touch" ? "optimistic" : "conservative",
     });
   }
@@ -373,7 +401,14 @@ export type TouchCycleResult = {
   quotedSides: { touch: number; notouch: number };
   decision: TouchDecision;
   /** Best quote regardless of whether it cleared the hurdle — for diagnostics. */
-  bestQuote: { side: TouchSide; barrier: number; payoutRate: number; distancePct: number } | null;
+  bestQuote: {
+    side: TouchSide;
+    barrier: number;
+    payoutRate: number;
+    distancePct: number;
+    clearance: number;
+    breakEven: number;
+  } | null;
   executed: { contractId: string; stake: number; payout: number | null } | null;
   error: string | null;
 };
@@ -455,27 +490,44 @@ export async function runTouchCycle(input: {
     spot,
     vol,
     horizonSeconds,
-    quotes: priced.map((q) => ({ side: q.side, barrier: q.barrier, payoutRate: q.payoutRate as number })),
+    stake: input.stake,
+    quotes: priced.map((q) => ({
+      side: q.side,
+      barrier: q.barrier,
+      payoutRate: q.payoutRate as number,
+      payoutAmount: q.payoutAmount,
+    })),
     config: input.config,
   });
 
-  // The best quote by clearance, even when the decision is to skip: an operator
-  // needs to see how close it came, not just that it declined.
-  const referencePayout = priced[0]?.payoutRate ?? null;
-  const report = referencePayout === null ? null : touchBreakEvenReport(vol, horizonSeconds, referencePayout);
-
+  // The headline break-even must describe the contract the bot would actually
+  // buy, not whichever barrier happened to be quoted first. Taking priced[0]
+  // reported 84.7% while the chosen Touch contract broke even at 63.3% - two
+  // numbers that describe different trades, presented side by side as if they
+  // described one.
   let bestQuote: TouchCycleResult["bestQuote"] = null;
+  let bestClearance = -Infinity;
   for (const quote of priced) {
-    const distancePct = (Math.abs(quote.barrier - spot) / spot) * 100;
-    const pTouch = touchProbability(Math.abs(quote.barrier - spot) / spot, vol.perSecond, horizonSeconds);
+    const ratio = Math.abs(quote.barrier - spot) / spot;
+    const pTouch = touchProbability(ratio, vol.perSecond, horizonSeconds);
     if (pTouch === null) continue;
     const p = quote.side === "touch" ? pTouch : 1 - pTouch;
     const clearance = p - 1 / (1 + (quote.payoutRate as number));
-    if (!bestQuote || clearance > (bestQuote as { clearance?: number }).clearance!) {
-      bestQuote = { side: quote.side, barrier: quote.barrier, payoutRate: quote.payoutRate as number, distancePct };
-      (bestQuote as { clearance?: number }).clearance = clearance;
+    if (clearance > bestClearance) {
+      bestClearance = clearance;
+      bestQuote = {
+        side: quote.side,
+        barrier: quote.barrier,
+        payoutRate: quote.payoutRate as number,
+        distancePct: ratio * 100,
+        clearance,
+        breakEven: 1 / (1 + (quote.payoutRate as number)),
+      };
     }
   }
+
+  const chosenPayout = decision.action === "trade" ? decision.plan.payoutRate : bestQuote?.payoutRate ?? null;
+  const report = chosenPayout === null ? null : touchBreakEvenReport(vol, horizonSeconds, chosenPayout);
 
   const result: TouchCycleResult = {
     ...base,
@@ -508,6 +560,11 @@ export async function runTouchCycle(input: {
   // order path the Rise/Fall engine uses, with a barrier and an explicit
   // contract type.
   try {
+    // Size to the fixed-payout stake the quote implies. Spending a different
+    // amount would earn a different percentage than the one the decision was
+    // made on - at a $1.73 stake the contract returned +20%, not the +7.23%
+    // that was modelled. The two must be the same number or the analysis is moot.
+    const orderStake = decision.plan.fixedStake > 0 ? decision.plan.fixedStake : input.stake;
     const placed = await placeDerivTrade({
       token: input.account.token,
       accountId: input.account.loginId,
@@ -516,7 +573,7 @@ export async function runTouchCycle(input: {
       side: decision.plan.side === "touch" ? "RISE" : "FALL",
       contractType: decision.plan.contractType,
       barrier: decision.plan.barrier,
-      stake: input.stake,
+      stake: orderStake,
       duration: input.durationMinutes,
       durationUnit: "m",
       currency: input.account.currency,

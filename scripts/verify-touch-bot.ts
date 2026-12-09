@@ -125,6 +125,34 @@ check("report touch distance", rep.touchDistancePct! > 0, true);
 const repBad = touchBreakEvenReport(vol, 120, 0.05);
 check("worse payout needs closer barrier", repBad.touchDistancePct! < rep.touchDistancePct!, true);
 
+// ---- sizing to the quoted contract ---------------------------------
+// The user's live screen: $1.73 stake -> $2.08 payout is +20.2%, while the bot
+// modelled +7.23% on a $1 request. The bot must order at the stake that makes
+// the quoted percentage the received one, or its own analysis describes a trade
+// it is not placing.
+const sized = chooseTouchTrade({
+  ...DT,
+  stake: 1,
+  quotes: [{ side: "touch", barrier: 500.1, payoutRate: 0.2023, payoutAmount: 2.08 }],
+});
+check("sizing: decision made", sized.action, "trade");
+if (sized.action === "trade") {
+  // payoutAmount / (1 + rate) = 2.08 / 1.2023 = 1.73
+  check("sizing: order stake backs out the quote", sized.plan.fixedStake, 1.73, 0.011);
+  check("sizing: not the requested stake", sized.plan.fixedStake !== 1, true);
+}
+
+// A caller who asks for $1 on a contract Deriv prices at $1.73 would receive a
+// different percentage than modelled; fixedStake is what stops that.
+const sizedLarge = chooseTouchTrade({
+  ...DT,
+  stake: 10,
+  quotes: [{ side: "touch", barrier: 500.1, payoutRate: 0.2023, payoutAmount: 2.08 }],
+});
+if (sizedLarge.action === "trade") {
+  check("sizing ignores an inflated requested stake", sizedLarge.plan.fixedStake, 1.73, 0.011);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 console.log(`\nAt the dtrader quote ($1 -> $1.20, 2 min, 83.3% break-even):`);
 console.log(`  Touch needs the barrier within ${rep.touchDistancePct!.toFixed(3)}% of spot`);

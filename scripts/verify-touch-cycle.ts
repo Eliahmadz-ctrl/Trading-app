@@ -122,9 +122,25 @@ async function main() {
   check("got ticks", dry.tickCount, 300);
   check("spot found", Math.abs((dry.spot as number) - TICKS[299].quote) < 1e-9, true);
   check("quoted both sides", dry.quotedSides.touch > 0 && dry.quotedSides.notouch > 0, true);
-  check("break-even matches margin", Math.abs((dry.breakEven as number) - 1 / (1 + 0.20)) < 0.35, true);
+  // Each contract gets its own payout, so the headline break-even is the CHOSEN
+  // contract's, not a single figure implied by the stub's margin.
+  if (dry.breakEven !== null) {
+    check("headline break-even is a probability", dry.breakEven > 0 && dry.breakEven < 1, true);
+  }
   check("nothing bought on a dry run", dry.executed, null);
   console.log(`  dry run decision: ${dry.decision.action} — ${dry.decision.reason.slice(0, 120)}`);
+
+  // ---- 1b. the headline break-even must describe the CHOSEN contract ----
+  // The bug this pins: reporting priced[0]'s break-even next to a decision about
+  // a different barrier produced 84.7% beside a 63.3% contract.
+  MARGIN = -0.15;
+  const chosen = await runTouchCycle({ symbol: "R_100", stake: 1, durationMinutes: 2, dryRun: true });
+  if (chosen.decision.action === "trade") {
+    check("headline break-even matches the chosen contract",
+      Math.abs((chosen.breakEven as number) - chosen.decision.plan.breakEven) < 1e-9, true);
+    check("order stake comes from the quote", chosen.decision.plan.fixedStake > 0, true);
+  }
+  MARGIN = 0.05;
 
   // ---- 2. the stub's payouts derive from the SAME model the bot uses --
   // With a 5% haircut, every quoted contract is 5% below fair, so clearance

@@ -16,7 +16,7 @@ import { useCallback, useEffect, useState } from "react";
  */
 
 type Decision =
-  | { action: "trade"; reason: string; plan: { side: string; barrier: number; distancePct: number; modelledProbability: number; breakEven: number; clearance: number; expectedValue: number; payoutRate: number; modelBias?: string } }
+  | { action: "trade"; reason: string; plan: { side: string; barrier: number; distancePct: number; modelledProbability: number; breakEven: number; clearance: number; expectedValue: number; payoutRate: number; fixedStake: number; modelBias?: string } }
   | { action: "skip"; reason: string };
 
 type Cycle = {
@@ -30,13 +30,14 @@ type Cycle = {
   quoted: number;
   quotedSides: { touch: number; notouch: number };
   decision: Decision;
-  bestQuote: { side: string; barrier: number; payoutRate: number; distancePct: number } | null;
+  bestQuote: { side: string; barrier: number; payoutRate: number; distancePct: number; clearance: number; breakEven: number } | null;
   executed: { contractId: string; stake: number; payout: number | null } | null;
   error: string | null;
   mode?: string;
 };
 
 const pct = (v: number, d = 1) => `${(v * 100).toFixed(d)}%`;
+
 
 export function TouchBot() {
   const [symbol, setSymbol] = useState("R_100");
@@ -47,6 +48,8 @@ export function TouchBot() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [armed, setArmed] = useState(false);
+  const [accountId, setAccountId] = useState<number | null>(null);
+  const [accounts, setAccounts] = useState<Array<{ id: number; loginId: string; currency: string; balance: number; accountType: string; status: string }>>([]);
 
   const run = useCallback(
     async (execute: boolean) => {
@@ -59,7 +62,7 @@ export function TouchBot() {
             ? {
                 method: "POST",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ symbol, minutes, stake, minClearance: minClearance / 100, execute: true }),
+                body: JSON.stringify({ symbol, minutes, stake, minClearance: minClearance / 100, execute: true, accountId }),
               }
             : { cache: "no-store" },
         );
@@ -72,8 +75,32 @@ export function TouchBot() {
         setBusy(false);
       }
     },
-    [symbol, minutes, stake, minClearance],
+    [symbol, minutes, stake, minClearance, accountId],
   );
+
+  // The execute path needs an explicit account, so the panel has to know which
+  // accounts exist. Reading them from the console state keeps one source of truth.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch("/api/bot", { cache: "no-store" });
+        const body = (await response.json()) as {
+          accounts?: Array<{ id: number; loginId: string; currency: string; balance: number; accountType: string; status: string }>;
+        };
+        if (cancelled) return;
+        const list = body.accounts ?? [];
+        setAccounts(list);
+        const first = list.find((account) => account.status === "connected") ?? list[0];
+        if (first) setAccountId(first.id);
+      } catch {
+        /* the panel still works in dry-run without an account */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -274,11 +301,31 @@ export function TouchBot() {
                 </p>
                 <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
                   {tradeable
-                    ? "A dry run has qualified this setup. Arming places ONE order on the active account."
+                    ? "A dry run has qualified this setup. Arming places ONE order, sized to the quoted stake."
                     : "The interlock stays locked until a dry run actually returns a qualified trade."}
                 </p>
+                {cycle.decision.action === "trade" && (
+                  <p className="mt-1 text-[10.5px] text-slate-500">
+                    Order stake <strong className="text-slate-300">{cycle.decision.plan.fixedStake?.toFixed(2) ?? stake}</strong>{" "}
+                    {accounts.length > 0 ? "· to the account below" : "· connect an account to execute"}
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-2">
+                {accounts.length > 0 && (
+                  <select
+                    aria-label="Account"
+                    className="rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-[11px] text-white"
+                    onChange={(event) => setAccountId(Number(event.target.value))}
+                    value={accountId ?? ""}
+                  >
+                    {accounts.map((account) => (
+                      <option key={account.id} value={account.id}>
+                        {account.loginId} · {account.accountType} · {account.balance.toFixed(2)} {account.currency}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-[11px] text-slate-200 disabled:opacity-40"
                   disabled={!tradeable || busy}
