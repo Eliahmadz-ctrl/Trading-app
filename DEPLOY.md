@@ -88,6 +88,34 @@ fly postgres attach pulsebot-db              # injects DATABASE_URL
 fly secrets set APP_SECRET=$(openssl rand -hex 32) DERIV_REDIRECT_URI=https://<app>.fly.dev/api/deriv/oauth/callback
 fly deploy
 ```
+### Running the standalone build locally
+
+`next build` emits `.next/standalone`, but it does **not** copy the static assets
+into it. Stage them after every build:
+
+```
+npm run build && npm run stage
+HOSTNAME=0.0.0.0 PORT=3000 node .next/standalone/server.js
+```
+
+`npm run stage` is deliberately not a bare `cp`: this repo has no `public/`
+directory, and `cp public .next/standalone/` fails on a missing source, which
+under `&&` aborts the chain and leaves a half-staged build. The script copies what
+exists and reports what it skipped.
+
+Two failure modes worth knowing, both seen in practice:
+
+- **Run the server from a stable directory.** Starting it with
+  `cd .next/standalone && node server.js` means the process's working directory is
+  inside the build output. The next `next build` deletes and recreates that
+  directory, so the running server holds a deleted inode. It keeps serving
+  (Node resolves most paths through already-open handles) but must be restarted
+  before the next build, and anything resolved relative to cwd silently breaks.
+  Start it from the repo root with an explicit path instead.
+- **A stopped preview leaving a live port.** If a process is still bound to 3000
+  after being killed, check for an orphaned `next-server` before starting another:
+  `ss -ltnp | grep :3000`.
+
 The image uses Next.js standalone output (`node server.js`), runs as a non-root user, and ships a Docker
 `HEALTHCHECK` against `/api/health`.
 
