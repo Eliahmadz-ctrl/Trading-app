@@ -62,7 +62,7 @@ export const STRATEGIES: Strategy[] = [
     href: "/strategies/touch",
     status: "live",
     evidence:
-      "Priced from measured per-tick volatility via the reflection principle. The model is optimistic on Touch because Deriv samples ticks and a breach between samples is missed, so clearance is a hypothesis until settled results confirm it.",
+      "Runs as a desk with its own engine, rails and ledger. Priced from measured per-tick volatility via the reflection principle; the model is optimistic on Touch because Deriv samples ticks and a breach between samples is missed, so clearance is a hypothesis until the ledger's interval beats break-even.",
   },
   {
     id: "contracts",

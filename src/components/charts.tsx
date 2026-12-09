@@ -172,3 +172,121 @@ export function Meter({ value, tone = "lime" }: { value: number; tone?: "lime" |
     </div>
   );
 }
+
+/**
+ * Tick chart with the barrier the bot is watching drawn on it.
+ *
+ * The reason this exists rather than reusing `PriceChart`: a Touch position is
+ * not a direction. The reader needs to see how far the barrier is from price in
+ * the same picture as price itself, or the whole strategy reads as "pick a
+ * number". Two barriers are drawn — the level the engine is currently working
+ * with, and the break-even distance that level has to sit inside.
+ */
+export function BarrierChart({
+  ticks,
+  barrier,
+  breakEvenDistancePct,
+  height = 240,
+}: {
+  ticks: Tick[];
+  barrier: number | null;
+  breakEvenDistancePct?: number | null;
+  height?: number;
+}) {
+  const data = ticks.slice(-160);
+  if (data.length < 2) {
+    return (
+      <div
+        className="grid place-items-center rounded-xl border border-white/8 bg-black/30 text-xs text-slate-500"
+        style={{ height }}
+      >
+        Waiting for the tick stream…
+      </div>
+    );
+  }
+
+  const quotes = data.map((tick) => tick.quote);
+  const last = quotes[quotes.length - 1];
+  const candidates = [...quotes];
+  if (barrier !== null) candidates.push(barrier);
+  const min = Math.min(...candidates);
+  const max = Math.max(...candidates);
+  const padding = (max - min) * 0.18 || Math.abs(last) * 0.0005 || 0.01;
+  const lo = min - padding;
+  const hi = max + padding;
+
+  const w = 800;
+  const h = 280;
+  const x = (i: number) => (i / (data.length - 1)) * w;
+  const y = (v: number) => h - ((v - lo) / (hi - lo)) * h;
+
+  const path = quotes.map((v, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(2)},${y(v).toFixed(2)}`).join(" ");
+  const area = `${path} L${w},${h} L0,${h} Z`;
+
+  // Break-even distance band, drawn as a shaded zone around spot. Anything the
+  // barrier can be inside without clearing break-even is not a trade.
+  const bandPx =
+    breakEvenDistancePct && breakEvenDistancePct > 0
+      ? Math.abs(y(last - (last * breakEvenDistancePct) / 100) - y(last + (last * breakEvenDistancePct) / 100)) / 2
+      : 0;
+
+  return (
+    <div className="relative w-full" style={{ height }}>
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        preserveAspectRatio="none"
+        className="h-full w-full overflow-visible"
+        role="img"
+        aria-label="Tick chart with the watched barrier"
+      >
+        <defs>
+          <linearGradient id="barrier-area" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#6ea8fe" stopOpacity="0.24" />
+            <stop offset="100%" stopColor="#6ea8fe" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        {bandPx > 1 && (
+          <rect
+            x="0"
+            width={w}
+            y={y(last) - bandPx}
+            height={bandPx * 2}
+            fill="rgba(251,191,36,0.07)"
+            stroke="rgba(251,191,36,0.16)"
+            strokeDasharray="4 6"
+          />
+        )}
+        <path d={area} fill="url(#barrier-area)" />
+        <path d={path} fill="none" stroke="#6ea8fe" strokeWidth="2" strokeLinejoin="round" />
+        <line x1="0" x2={w} y1={y(last)} y2={y(last)} stroke="rgba(255,255,255,0.22)" strokeDasharray="3 5" />
+        {barrier !== null && (
+          <>
+            <line x1="0" x2={w} y1={y(barrier)} y2={y(barrier)} stroke="#c9f75c" strokeWidth="1.6" strokeDasharray="7 5" />
+            <circle cx={w} cy={y(barrier)} r="3.2" fill="#c9f75c" />
+          </>
+        )}
+        <circle cx={w} cy={y(last)} r="3.4" fill="#6ea8fe" />
+      </svg>
+      <div className="pointer-events-none absolute right-2 top-1 flex flex-col items-end gap-1 font-mono text-[10px]">
+        {barrier !== null && (
+          <span className="rounded border border-lime/30 bg-black/70 px-1.5 py-0.5 text-lime">
+            barrier {barrier.toFixed(2)}
+          </span>
+        )}
+        <span className="rounded border border-white/10 bg-black/70 px-1.5 py-0.5 text-slate-300">
+          spot {money(last)}
+        </span>
+      </div>
+      <div className="pointer-events-none absolute left-2 bottom-1 flex items-center gap-3 text-[10px] text-slate-500">
+        <span className="flex items-center gap-1">
+          <span className="h-1.5 w-3 rounded-full bg-sky-glow/70" /> ticks
+        </span>
+        {bandPx > 1 && (
+          <span className="flex items-center gap-1">
+            <span className="h-1.5 w-3 rounded-full bg-amber-400/60" /> break-even distance
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}

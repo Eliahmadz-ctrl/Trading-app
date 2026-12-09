@@ -9,6 +9,7 @@ import { MARKETS } from "@/lib/analysis";
 import type { BacktestResult, BotState, ConfigDTO, OAuthStatusDTO } from "@/lib/types";
 import { EquityCurve, Gauge, Meter, PriceChart } from "@/components/charts";
 import { SignalCard } from "@/components/signal-card";
+import { MicroStat, Rail, StatCard, ToggleRow } from "@/components/desk-widgets";
 
 type FeedHealthView = {
   status: "idle" | "connecting" | "live" | "reconnecting" | "offline" | "blocked";
@@ -1105,40 +1106,6 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
   );
 }
 
-function StatCard({ label, value, sub, tone = "text-white", dot = false }: { label: string; value: string; sub: string; tone?: string; dot?: boolean }) {
-  return (
-    <div className="card px-3.5 py-3">
-      <p className="label">{label}</p>
-      <p className={`mono mt-1 flex items-center gap-1.5 text-[16px] font-semibold leading-tight ${tone}`}>
-        {dot && <span className={`live-dot h-1.5 w-1.5 rounded-full ${tone.includes("fall") ? "bg-fall" : tone.includes("rise") ? "bg-rise" : "bg-slate-500"}`} />}
-        {value}
-      </p>
-      <p className="mt-0.5 truncate text-[10.5px] text-slate-500">{sub}</p>
-    </div>
-  );
-}
-
-function MicroStat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-lg border border-white/7 bg-white/[0.025] px-2.5 py-2">
-      <p className="text-[9px] uppercase tracking-[0.1em] text-slate-500">{label}</p>
-      <p className="mono mt-0.5 text-[12px] font-semibold text-slate-200">{value}</p>
-    </div>
-  );
-}
-
-function Rail({ label, value, progress, tone = "lime" }: { label: string; value: string; progress: number; tone?: "lime" | "fall" }) {
-  return (
-    <div>
-      <div className="flex items-center justify-between text-[10.5px]">
-        <span className="text-slate-500">{label}</span>
-        <span className="mono text-slate-300">{value}</span>
-      </div>
-      <div className="mt-1"><Meter value={Math.max(0, Math.min(100, progress))} tone={tone} /></div>
-    </div>
-  );
-}
-
 function NumberField({
   label,
   value,
@@ -1167,23 +1134,5 @@ function NumberField({
         className="field mono !py-1.5 !text-[12px]"
       />
     </label>
-  );
-}
-
-function ToggleRow({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (next: boolean) => void }) {
-  return (
-    <button
-      type="button"
-      onClick={() => onChange(!checked)}
-      className={`flex items-center justify-between gap-2 rounded-xl border p-3 text-left transition ${checked ? "border-lime/35 bg-lime/[0.06]" : "border-white/8 bg-black/25"}`}
-    >
-      <span>
-        <span className={`block text-[11.5px] font-semibold ${checked ? "text-lime" : "text-slate-300"}`}>{label}</span>
-        <span className="block text-[10px] text-slate-500">{hint}</span>
-      </span>
-      <span className={`h-3.5 w-6 shrink-0 rounded-full p-0.5 ${checked ? "bg-lime/30" : "bg-white/10"}`}>
-        <span className={`block h-2.5 w-2.5 rounded-full transition ${checked ? "translate-x-2.5 bg-lime" : "bg-slate-400"}`} />
-      </span>
-    </button>
   );
 }

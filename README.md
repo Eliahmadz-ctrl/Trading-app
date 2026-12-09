@@ -282,6 +282,61 @@ real R_100 ticks, including that the probability ladder is monotone, that
 touch + no-touch is exactly 1, and that the computed break-even distance
 round-trips back to break-even.
 
+### The Touch / No Touch desk
+
+`/strategies/touch` is a running desk, not a calculator. `src/lib/touch-engine.ts`
+cycles every 20 seconds while the process is alive, settles open legs, enforces
+the rails, and only then asks `touch-bot.ts` what to buy. The split exists because
+those are different questions: one is "what is the best barrier right now", the
+other is "is this engine allowed to trade at all".
+
+**The rails** are the same rules the Rise/Fall gate enforces, restated rather than
+imported — sharing that function would let one strategy's config change the
+other's limits:
+
+```
+engine running · auto-trade on · no leg already open · under the trade cap
+under the stop-loss · under the take-profit · not inside the cooldown
+funded modes: connected account, right account type, live armed
+```
+
+`evaluateTouchGate` is a pure function and is tested directly (`44` assertions).
+Two of those tests caught real bugs while being written:
+
+- the `$0.35` minimum stake was applied *before* the 4%-of-balance cap, so a
+  $0.20 balance produced a $0.50 order that only fails at the venue;
+- a caller passing an account but not a balance silently lost the 4% cap
+  entirely, because the guard was optional. It now defaults to the account's own
+  balance.
+
+**Settlement** happens before the gate runs, never after. A stop-loss that is
+only noticed on the next tick can take one more trade on the way down; settling
+first means the counters the gate reads are always current.
+
+- Paper legs settle locally against the barrier rule: did any tick in the window
+  reach the level, on the side asked for.
+- Funded legs ask Deriv. Guessing from ticks would be cheaper and wrong, because
+  Deriv samples its own ticks and only its own record of the contract is
+  authoritative.
+
+**The desk** shows the same surfaces as the terminal — engine state, session
+P&L, live verdict, the rails as meters, the open leg with a countdown, the tape
+of legs, and an expectancy ledger — plus two things the terminal has no use for:
+
+| Surface | Why it exists here |
+| --- | --- |
+| Barrier chart | A Touch position is a distance, not a direction. The chart plots ticks with the barrier drawn on them and shades the break-even distance. |
+| Model-error column | Averages the probability the engine claimed before each leg and subtracts what actually happened. A persistent positive value is the documented Touch bias showing up in data rather than in a comment. |
+
+The ledger buckets by `(symbol, contract type)` and refuses to call anything an
+edge until the pessimistic end of its 95% interval beats break-even — same
+standard as the Rise/Fall ledger, `30` settled legs minimum.
+
+**One thing the desk deliberately cannot do:** it holds the funded interlock in
+its own `touch_config.liveArmed` flag, but a real-money account also needs the
+terminal's arming. Two independent switches for one irreversible action is not an
+oversight.
+
 ### The Touch / No Touch bot
 
 `src/lib/touch-bot.ts` runs one cycle: measure volatility from real ticks, place a

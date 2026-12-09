@@ -103,11 +103,32 @@ export const trades = pgTable("trades", {
   signalId: integer("signal_id"),
   accountId: integer("account_id"),
   mode: text("mode").notNull().default("paper"),
+  /**
+   * Which strategy opened this row: "rise-fall" or "touch".
+   *
+   * Both strategies write to one trades table so the expectancy ledger buckets
+   * them the same way — a bucket keyed by contract type already separates
+   * ONETOUCH from CALL. The column exists so a screen can show only its own
+   * strategy's activity without guessing from contract type.
+   */
+  strategy: text("strategy").notNull().default("rise-fall"),
   contractId: text("contract_id"),
   proposalId: text("proposal_id"),
   symbol: text("symbol").notNull(),
   contractType: text("contract_type").notNull(),
   stake: doublePrecision("stake").notNull(),
+  /** Barrier level for a barrier contract; null for Rise/Fall. */
+  barrier: doublePrecision("barrier"),
+  /** Signed distance from spot at entry, as a percentage of spot. */
+  barrierDistancePct: doublePrecision("barrier_distance_pct"),
+  /**
+   * What the model said before the order, kept so a settled trade can be
+   * compared against its own forecast. Without this the ledger can measure the
+   * win rate but not whether the model was any good.
+   */
+  modelledProbability: doublePrecision("modelled_probability"),
+  breakEvenProbability: doublePrecision("break_even_probability"),
+  modelClearance: doublePrecision("model_clearance"),
   entrySpot: doublePrecision("entry_spot"),
   exitSpot: doublePrecision("exit_spot"),
   entryEpoch: bigint("entry_epoch", { mode: "number" }).notNull(),
@@ -153,7 +174,59 @@ export const runtime = pgTable("runtime", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * Touch / No Touch engine configuration.
+ *
+ * Separate from `bot_config` because the two strategies need different numbers:
+ * a Rise/Fall leg lasts ticks with a ~95% payout, a Touch leg lasts minutes with
+ * whatever Deriv quotes per barrier. Sharing one row would let a symbol or
+ * duration set on the terminal silently retarget the barrier bot.
+ */
+export const touchConfig = pgTable("touch_config", {
+  id: integer("id").primaryKey().default(1),
+  symbol: text("symbol").notNull().default("R_100"),
+  durationMinutes: integer("duration_minutes").notNull().default(2),
+  stake: doublePrecision("stake").notNull().default(1),
+  /** Minimum modelled clearance over the quoted break-even, as a probability. */
+  minClearance: doublePrecision("min_clearance").notNull().default(0.03),
+  minWinProbability: doublePrecision("min_win_probability").notNull().default(0.5),
+  barrierPolicy: text("barrier_policy").notNull().default("nearest"),
+  autoTrade: boolean("auto_trade").notNull().default(true),
+  maxTradesPerSession: integer("max_trades_per_session").notNull().default(6),
+  takeProfit: doublePrecision("take_profit").notNull().default(10),
+  stopLoss: doublePrecision("stop_loss").notNull().default(10),
+  maxConsecutiveLosses: integer("max_consecutive_losses").notNull().default(3),
+  maxOpenTrades: integer("max_open_trades").notNull().default(1),
+  cooldownSeconds: integer("cooldown_seconds").notNull().default(120),
+  liveArmed: boolean("live_armed").notNull().default(false),
+  activeAccountId: integer("active_account_id"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Running state and session counters for the Touch engine. */
+export const touchRuntime = pgTable("touch_runtime", {
+  id: integer("id").primaryKey().default(1),
+  running: boolean("running").notNull().default(false),
+  engineMode: text("engine_mode").notNull().default("paper"),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  stopReason: text("stop_reason"),
+  sessionPnl: doublePrecision("session_pnl").notNull().default(0),
+  consecutiveLosses: integer("consecutive_losses").notNull().default(0),
+  wins: integer("wins").notNull().default(0),
+  losses: integer("losses").notNull().default(0),
+  tradesCount: integer("trades_count").notNull().default(0),
+  dayKey: text("day_key").notNull().default(""),
+  lastTradeAt: timestamp("last_trade_at", { withTimezone: true }),
+  lastCycleAt: timestamp("last_cycle_at", { withTimezone: true }),
+  lastError: text("last_error"),
+  /** The most recent decision, so the desk can render a verdict between cycles. */
+  lastDecision: jsonb("last_decision"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type Account = typeof accounts.$inferSelect;
+export type TouchConfig = typeof touchConfig.$inferSelect;
+export type TouchRuntime = typeof touchRuntime.$inferSelect;
 export type BotConfig = typeof botConfig.$inferSelect;
 export type Signal = typeof signals.$inferSelect;
 export type Trade = typeof trades.$inferSelect;

@@ -155,6 +155,55 @@ const STATEMENTS = [
     used_at timestamptz
   )`,
   sql`CREATE UNIQUE INDEX IF NOT EXISTS oauth_flows_state_idx ON oauth_flows (state)`,
+  // ---- strategy split: a trade knows which strategy opened it ----------
+  sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS strategy text NOT NULL DEFAULT 'rise-fall'`,
+  sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS barrier double precision`,
+  sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS barrier_distance_pct double precision`,
+  sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS modelled_probability double precision`,
+  sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS break_even_probability double precision`,
+  sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS model_clearance double precision`,
+  sql`CREATE INDEX IF NOT EXISTS trades_strategy_idx ON trades (strategy)`,
+  // ---- Touch / No Touch engine -----------------------------------------
+  // Its own config and runtime: a Touch leg is minutes long and priced per
+  // barrier, so sharing the Rise/Fall row would let one strategy silently
+  // retarget the other.
+  sql`CREATE TABLE IF NOT EXISTS touch_config (
+    id integer PRIMARY KEY DEFAULT 1,
+    symbol text NOT NULL DEFAULT 'R_100',
+    duration_minutes integer NOT NULL DEFAULT 2,
+    stake double precision NOT NULL DEFAULT 1,
+    min_clearance double precision NOT NULL DEFAULT 0.03,
+    min_win_probability double precision NOT NULL DEFAULT 0.5,
+    barrier_policy text NOT NULL DEFAULT 'nearest',
+    auto_trade boolean NOT NULL DEFAULT true,
+    max_trades_per_session integer NOT NULL DEFAULT 6,
+    take_profit double precision NOT NULL DEFAULT 10,
+    stop_loss double precision NOT NULL DEFAULT 10,
+    max_consecutive_losses integer NOT NULL DEFAULT 3,
+    max_open_trades integer NOT NULL DEFAULT 1,
+    cooldown_seconds integer NOT NULL DEFAULT 120,
+    live_armed boolean NOT NULL DEFAULT false,
+    active_account_id integer,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  sql`CREATE TABLE IF NOT EXISTS touch_runtime (
+    id integer PRIMARY KEY DEFAULT 1,
+    running boolean NOT NULL DEFAULT false,
+    engine_mode text NOT NULL DEFAULT 'paper',
+    started_at timestamptz,
+    stop_reason text,
+    session_pnl double precision NOT NULL DEFAULT 0,
+    consecutive_losses integer NOT NULL DEFAULT 0,
+    wins integer NOT NULL DEFAULT 0,
+    losses integer NOT NULL DEFAULT 0,
+    trades_count integer NOT NULL DEFAULT 0,
+    day_key text NOT NULL DEFAULT '',
+    last_trade_at timestamptz,
+    last_cycle_at timestamptz,
+    last_error text,
+    last_decision jsonb,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
   sql`CREATE TABLE IF NOT EXISTS oauth_tokens (
     id serial PRIMARY KEY,
     client_id text NOT NULL,

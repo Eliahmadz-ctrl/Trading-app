@@ -47,10 +47,11 @@ check("panel does not fetch /api/bot", /fetch\(\s*"\/api\/bot"/.test(panel), fal
 check("panel takes accounts as a prop", /export function TouchBot\(\{\s*accounts/.test(panel), true);
 check("panel sends an explicit accountId", /accountId:\s*effectiveAccountId/.test(panel), true);
 
-// And the page that renders the panel must pass them, from state.accounts.
-// The panel lives on its own strategy route now, not in the terminal console.
+// The Touch strategy now runs from its own desk, which reads accounts from its
+// own engine state rather than from the Rise/Fall console.
 const page = readFileSync(new URL("../src/app/strategies/touch/page.tsx", import.meta.url), "utf8");
-check("strategy page passes accounts", /<TouchBot accounts=\{state\?\.accounts \?\? \[\]\}/.test(page), true);
+check("touch page renders the desk", /<TouchDesk initial=\{desk\}/.test(page), true);
+check("touch page no longer renders the console panel", /<TouchBot/.test(page), false);
 const console_ = readFileSync(new URL("../src/components/bot-console.tsx", import.meta.url), "utf8");
 check("console no longer embeds the panel", /<TouchBot/.test(console_), false);
 
