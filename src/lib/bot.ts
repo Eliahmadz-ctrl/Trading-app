@@ -31,6 +31,7 @@ import { resolveDerivAccounts } from "@/lib/deriv-accounts";
 import { currentOAuthToken, resolveOAuthAccounts, revokeOAuthGrant } from "@/lib/deriv-oauth-accounts";
 import { derivApps } from "@/db/schema";
 import { DEFAULT_SCOPES, envClientCredentials } from "@/lib/deriv-oauth";
+import { buildLedger, type LedgerTrade } from "@/lib/expectancy";
 import type {
   AccountDTO,
   BacktestResult,
@@ -1398,6 +1399,23 @@ export async function getState(): Promise<BotState> {
   const accountRows = await db.select().from(accounts).orderBy(desc(accounts.id));
   const signalRows = await db.select().from(signals).orderBy(desc(signals.id)).limit(24);
   const tradeRows = await db.select().from(trades).orderBy(desc(trades.id)).limit(40);
+  // The ledger needs every settled trade, not the 40 that fit the tape: an
+  // interval computed from the visible window would understate the sample.
+  const ledgerRows = await db
+    .select({
+      symbol: trades.symbol,
+      contractType: trades.contractType,
+      duration: trades.duration,
+      durationUnit: trades.durationUnit,
+      stake: trades.stake,
+      payout: trades.payout,
+      profit: trades.profit,
+      status: trades.status,
+      mode: trades.mode,
+    })
+    .from(trades)
+    .orderBy(desc(trades.id))
+    .limit(2_000);
   const eventRows = await db.select().from(events).orderBy(desc(events.id)).limit(18);
 
   const settled = tradeRows.filter((trade) => ["won", "lost", "void"].includes(trade.status));
@@ -1458,6 +1476,8 @@ export async function getState(): Promise<BotState> {
     trades: tradeRows.map(toTradeDTO),
     events: eventRows.map(toEventDTO),
     stats,
+    // Measured evidence, not a claim: see src/lib/expectancy.ts.
+    ledger: buildLedger(ledgerRows as LedgerTrade[]),
     serverTime: new Date().toISOString(),
   };
 }

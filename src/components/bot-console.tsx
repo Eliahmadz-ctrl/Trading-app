@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ExpectancyLedger } from "@/components/expectancy-ledger";
 import { useLiveSymbol } from "@/lib/deriv-stream";
 import type { Analysis, Tick } from "@/lib/analysis";
 import { MARKETS } from "@/lib/analysis";
@@ -1084,6 +1085,10 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
           </div>
         </div>
       </div>
+
+      {/* Measured evidence, directly under the by-symbol table that invites the
+          opposite reading: that a win rate alone means something. */}
+      <ExpectancyLedger buckets={state.ledger ?? []} />
     </div>
   );
 }

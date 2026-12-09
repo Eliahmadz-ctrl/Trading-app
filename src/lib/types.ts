@@ -97,6 +97,9 @@ export type StatsDTO = {
   bySymbol: { symbol: string; wins: number; losses: number; winRate: number }[];
 };
 
+/** The expectancy ledger rides along with the rest of the console state. */
+export type LedgerDTO = import("./expectancy").LedgerBucket;
+
 export type BotState = {
   config: ConfigDTO;
   runtime: RuntimeDTO;
@@ -107,6 +110,12 @@ export type BotState = {
   trades: TradeDTO[];
   events: EventDTO[];
   stats: StatsDTO;
+  /**
+   * Evidence per (symbol, contract, duration) bucket, with confidence intervals.
+   * Present so the console can show what the sample can and cannot support --
+   * a win-rate headline without an interval invites reading noise as edge.
+   */
+  ledger: LedgerDTO[];
   serverTime: string;
 };
 
