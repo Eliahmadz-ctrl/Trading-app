@@ -300,7 +300,17 @@ export async function placeDerivTrade(input: {
     const buyResponse = await socket.request({ buy: proposalId, price: askPrice });
     const buy = (buyResponse.buy as AnyMessage) ?? {};
     const contractId = asString(buy.contract_id);
-    if (!contractId) throw new DerivError("Purchase was not confirmed by Deriv", "buy_failed");
+    if (!contractId) {
+      // Deriv answered, but not with a contract. Keeping its payload is the only
+      // way to tell an account/scope refusal apart from a malformed buy request;
+      // discarding it made this failure undiagnosable, and the generic message
+      // was then mislabelled as a network error downstream.
+      const detail = JSON.stringify(buyResponse).slice(0, 400);
+      throw new DerivError(
+        `Deriv accepted the buy request but returned no contract id. Deriv replied: ${detail}`,
+        "buy_failed",
+      );
+    }
 
     // The entry spot is the contract's, not `start_time` — read it from the
     // contract and fall back to the proposal's quote.

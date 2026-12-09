@@ -323,7 +323,14 @@ export async function legacyPlaceTrade(input: {
     const buyResponse = await session.request({ buy: proposalId, price: askPrice });
     const buy = (buyResponse.buy as AnyMessage) ?? {};
     const contractId = asString(buy.contract_id);
-    if (!contractId) throw new DerivError("Purchase was not confirmed by Deriv", "buy_failed", 0);
+    if (!contractId) {
+      const detail = JSON.stringify(buyResponse).slice(0, 400);
+      throw new DerivError(
+        `Deriv accepted the buy request but returned no contract id. Deriv replied: ${detail}`,
+        "buy_failed",
+        0,
+      );
+    }
 
     let entrySpot = asNumber(proposal.spot, NaN);
     let payout = asNumber(buy.payout, asNumber(proposal.payout, 0));

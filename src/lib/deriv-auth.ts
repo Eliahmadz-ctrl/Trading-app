@@ -59,6 +59,15 @@ export function derivAppId(): string | null {
   return raw;
 }
 
+/**
+ * Error codes that genuinely mean "the request never got an answer".
+ *
+ * Explicit and small on purpose: anything absent from this list keeps Deriv's own
+ * words. Guessing here is worse than saying less, because a fabricated transport
+ * error sends someone debugging the wrong system.
+ */
+const NETWORK_CODES = /^(connect_failed|connect_timeout|socket_closed|econnrefused|econnreset|enotfound|etimedout|network_error|fetch_failed)$/;
+
 export type DerivFailureContext = {
   /** Which transport produced the failure. */
   transport: "rest" | "ws";
@@ -120,7 +129,16 @@ export function explainDerivFailure(error: unknown, context: DerivFailureContext
     return "Deriv is rate-limiting this deployment (80 REST requests per minute per account). Wait a moment, then retry.";
   }
 
-  if (status === 0 || /network|timeout|econn|enotfound|socket|tls/.test(haystack)) {
+  // `status === 0` alone must NOT mean "network". DerivError defaults to status 0,
+  // so every protocol-level failure (buy_failed, bad_proposal, socket_closed, …)
+  // landed here and was rewritten as "Could not reach Deriv from this host" —
+  // sending the operator to hunt an egress problem that did not exist. A buy that
+  // returned no contract_id is a Deriv rejection, not a connectivity fault.
+  if (status === 0 && NETWORK_CODES.test(code)) {
+    return `Could not reach Deriv from this host: ${message}. Check outbound HTTPS/WSS egress to api.derivws.com (v1) and ws.derivws.com (legacy).`;
+  }
+
+  if (/network|econnrefused|econnreset|enotfound|etimedout|socket hang up|tls|handshake/.test(haystack)) {
     return `Could not reach Deriv from this host: ${message}. Check outbound HTTPS/WSS egress to api.derivws.com (v1) and ws.derivws.com (legacy).`;
   }
 
