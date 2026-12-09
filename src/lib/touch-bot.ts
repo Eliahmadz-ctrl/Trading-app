@@ -498,7 +498,7 @@ export { estimateVolatility };
 /* Live quoting and execution                                          */
 /* ------------------------------------------------------------------ */
 
-import { fetchDerivTicks, fetchProposal, placeDerivTrade } from "@/lib/deriv-trading";
+import { fetchDerivTicksOn, fetchProposal, placeDerivTrade, DerivSocket, withPublicSocket } from "@/lib/deriv-trading";
 
 export type TouchQuoteResult = {
   side: TouchSide;
@@ -526,39 +526,117 @@ export async function quoteTouchLadder(input: {
   currency?: string;
   barriers: number[];
   sides?: TouchSide[];
+  /**
+   * Send the ladder down this socket instead of opening one.
+   *
+   * The cycle measures ticks and quotes barriers about the same market in the
+   * same instant; doing both over one connection is both cheaper and more
+   * coherent, and it is what stops a cycle costing nine Deriv handshakes.
+   */
+  socket?: DerivSocket;
 }): Promise<TouchQuoteResult[]> {
   const sides: TouchSide[] = input.sides ?? ["touch", "notouch"];
   const out: TouchQuoteResult[] = [];
 
-  for (const barrier of input.barriers) {
-    for (const side of sides) {
-      const contractType = side === "touch" ? "ONETOUCH" : "NOTOUCH";
-      let payoutRate: number | null = null;
-      let payoutAmount: number | null = null;
-      let error: string | null = null;
-      try {
-        const quote = await fetchProposal({
-          symbol: input.symbol,
-          contractType,
-          stake: input.stake,
-          duration: input.durationMinutes,
-          durationUnit: "m",
-          currency: input.currency,
-          barrier,
-        });
-        if (quote) {
-          payoutRate = quote.payout;
-          payoutAmount = quote.payoutAmount;
-        } else {
-          error = "not quoted";
-        }
-      } catch (caught) {
-        error = caught instanceof Error ? caught.message : "quote failed";
+  // A caller-supplied socket means the cycle owns the connection; do not close it.
+  if (input.socket) {
+    const results: TouchQuoteResult[] = [];
+    for (const barrier of input.barriers) {
+      for (const side of sides) {
+        results.push(
+          await quoteOne(input.socket, {
+            side,
+            barrier,
+            symbol: input.symbol,
+            stake: input.stake,
+            durationMinutes: input.durationMinutes,
+            currency: input.currency,
+          }),
+        );
       }
-      out.push({ side, barrier, payoutRate, payoutAmount, error });
+    }
+    return results;
+  }
+
+  // One connection for the whole ladder.
+  //
+  // This used to be one `fetchProposal` per rung, and each of those opened its
+  // own socket — so a 4-rung ladder cost 4 handshakes and a both-sides ladder
+  // cost 24. Deriv rate-limits handshakes per source IP and answered with a
+  // rejected connection ("Unexpected server response: 429"), which failed the
+  // entire cycle before a single quote was read. Sending the ladder down one
+  // socket is also simply correct: they are eight questions about one market.
+  try {
+    out.push(
+      ...(await withPublicSocket(async (socket) => {
+        const results: TouchQuoteResult[] = [];
+        for (const barrier of input.barriers) {
+          for (const side of sides) {
+            results.push(
+              await quoteOne(socket, {
+                side,
+                barrier,
+                symbol: input.symbol,
+                stake: input.stake,
+                durationMinutes: input.durationMinutes,
+                currency: input.currency,
+              }),
+            );
+          }
+        }
+        return results;
+      })),
+    );
+  } catch (caught) {
+    // A transport failure means no rung was priced. Return one row per barrier
+    // carrying the reason, so the caller reports a connection problem rather
+    // than "Deriv quoted nothing", which would read as an unprofitable market.
+    const message = caught instanceof Error ? caught.message : "quote failed";
+    for (const barrier of input.barriers) {
+      for (const side of sides) {
+        out.push({ side, barrier, payoutRate: null, payoutAmount: null, error: message });
+      }
     }
   }
   return out;
+}
+
+/** One barrier, one side, one quote. Shared by the pooled and caller-supplied paths. */
+async function quoteOne(
+  socket: DerivSocket,
+  input: {
+    side: TouchSide;
+    barrier: number;
+    symbol: string;
+    stake: number;
+    durationMinutes: number;
+    currency?: string;
+  },
+): Promise<TouchQuoteResult> {
+  let payoutRate: number | null = null;
+  let payoutAmount: number | null = null;
+  let error: string | null = null;
+  try {
+    const quote = await fetchProposal({
+      symbol: input.symbol,
+      contractType: input.side === "touch" ? "ONETOUCH" : "NOTOUCH",
+      stake: input.stake,
+      duration: input.durationMinutes,
+      durationUnit: "m",
+      currency: input.currency,
+      barrier: input.barrier,
+      socket,
+    });
+    if (quote) {
+      payoutRate = quote.payout;
+      payoutAmount = quote.payoutAmount;
+    } else {
+      error = "not quoted";
+    }
+  } catch (caught) {
+    error = caught instanceof Error ? caught.message : "quote failed";
+  }
+  return { side: input.side, barrier: input.barrier, payoutRate, payoutAmount, error };
 }
 
 export type TouchCycleResult = {
@@ -641,50 +719,61 @@ export async function runTouchCycle(input: {
     error: null,
   };
 
-  let ticks: Array<{ epoch: number; quote: number }> = [];
-  try {
-    ticks = await fetchDerivTicks(input.symbol, 300);
-  } catch (caught) {
-    return { ...base, error: caught instanceof Error ? caught.message : "Tick feed unavailable" };
-  }
-  if (ticks.length < 31) {
-    return { ...base, tickCount: ticks.length, error: "Fewer than 31 ticks — refusing to estimate volatility" };
-  }
-
-  const spot = ticks[ticks.length - 1].quote;
-  const vol = estimateVolatility(ticks);
-  if (!vol) return { ...base, spot, tickCount: ticks.length, error: "Volatility could not be estimated" };
-
-  const decimals = symbolDecimals(ticks);
-  const horizonSeconds = input.durationMinutes * 60;
-
-  // Place the ladder on the side whose crossover is reachable, at the short end
-  // where that crossover lives. Each rung is a round trip, so the ladder is
-  // shaped by the maths rather than fixed at a dozen barriers per side.
-  const ladder = chooseQuoteLadder({ spot, decimals, vol, horizonSeconds });
-  const barriers = ladder.barriers;
-
-  let quotes: TouchQuoteResult[] = [];
-  try {
-    quotes = await quoteTouchLadder({
+  // Measure and quote over ONE connection.
+  //
+  // This used to be a socket for the tick history plus one per ladder rung —
+  // nine handshakes per cycle, and the desk runs a cycle every 20 s against an
+  // 8 s poll. Deriv's public gateway limits handshakes per source IP and refused
+  // them outright ("Unexpected server response: 429"), so the cycle died before
+  // it priced anything. One connection per cycle is the fix.
+  const measured = await withPublicSocket(async (socket) => {
+    const ticks = await fetchDerivTicksOn(socket, input.symbol, 300);
+    if (ticks.length < 31) {
+      return { ticks, error: "Fewer than 31 ticks — refusing to estimate volatility" as string | null, quotes: null };
+    }
+    const spot = ticks[ticks.length - 1].quote;
+    const vol = estimateVolatility(ticks);
+    if (!vol) {
+      return { ticks, error: "Volatility could not be estimated" as string | null, quotes: null };
+    }
+    const decimals = symbolDecimals(ticks);
+    const ladder = chooseQuoteLadder({
+      spot,
+      decimals,
+      vol,
+      horizonSeconds: input.durationMinutes * 60,
+    });
+    const quotes = await quoteTouchLadder({
       symbol: input.symbol,
       spot,
       decimals,
       stake: input.stake,
       durationMinutes: input.durationMinutes,
       currency: input.account?.currency,
-      barriers,
+      barriers: ladder.barriers,
       sides: ladder.sides,
+      socket,
     });
-  } catch (caught) {
-    return {
-      ...base,
-      spot,
-      tickCount: ticks.length,
-      volatility: { perTickPct: vol.perTick * 100, samples: vol.samples, tickSeconds: vol.tickSeconds },
-      error: caught instanceof Error ? caught.message : "Quoting failed",
-    };
+    return { ticks, error: null as string | null, quotes, ladder };
+  }).catch((caught: unknown) => ({
+    ticks: [] as Array<{ epoch: number; quote: number }>,
+    error: caught instanceof Error ? caught.message : "Tick feed unavailable",
+    quotes: null,
+    ladder: undefined,
+  }));
+
+  const ticks = measured.ticks;
+  if (measured.error) {
+    return { ...base, tickCount: ticks.length, error: measured.error };
   }
+  // Recomputed here from the same ticks the connection used — the values are
+  // deterministic, so this is a re-derivation, not a second measurement.
+  const spot = ticks[ticks.length - 1].quote;
+  const vol = estimateVolatility(ticks);
+  if (!vol) return { ...base, spot, tickCount: ticks.length, error: "Volatility could not be estimated" };
+  const decimals = symbolDecimals(ticks);
+  const horizonSeconds = input.durationMinutes * 60;
+  const quotes: TouchQuoteResult[] = measured.quotes ?? [];
 
   const priced = quotes.filter((q) => q.payoutRate !== null);
   const decision = chooseTouchTrade({
@@ -779,7 +868,9 @@ export async function runTouchCycle(input: {
     decision,
     bestQuote,
     neighbour,
-    ladder: { side: ladder.side, rungs: ladder.barriers.length, reason: ladder.reason },
+    ladder: measured.ladder
+      ? { side: measured.ladder.side, rungs: measured.ladder.barriers.length, reason: measured.ladder.reason }
+      : null,
     executed: null,
   };
 

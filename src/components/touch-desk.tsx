@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { BarrierChart, Gauge } from "@/components/charts";
 import { MicroStat, Rail, StatCard, ToggleRow } from "@/components/desk-widgets";
 import { useLiveSymbol } from "@/lib/deriv-stream";
+import { explainDerivTransport } from "@/lib/deriv-errors";
 import { useNow } from "@/lib/use-now";
 import type { TouchDeskState, TouchLedgerRow, TouchTradeView } from "@/lib/touch-engine";
 import { MARKETS } from "@/lib/analysis";
@@ -179,6 +180,17 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
 
   const decision = measurement?.decision ?? null;
   const plan = decision && decision.action === "trade" ? decision.plan : null;
+
+  // One translated failure, shared by both panels.
+  //
+  // They used to render the raw string, so a rejected WebSocket handshake
+  // appeared as "Unexpected server response: 429" — the name of the error, not
+  // the reason for it — and in the barrier panel it *replaced* the explanation
+  // of why no barrier qualified. A transport fault must not overwrite the
+  // strategy's own reason; it is a separate fact and it gets its own sentence.
+  const transportError = measurement?.error ? explainDerivTransport(measurement.error) : null;
+  const engineError = desk.state.lastError ? explainDerivTransport(desk.state.lastError) : null;
+  const failure = engineError ?? transportError;
 
   // The barrier the chart draws: the one an open leg is actually exposed to,
   // else the one the engine would buy if allowed. Showing the plan's barrier
@@ -535,13 +547,13 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
               Read the playbook →
             </Link>
           </div>
-          {(desk.state.stopReason || desk.state.lastError || measurement?.error) && (
+          {(desk.state.stopReason || failure) && (
             <p
               className={`mt-2 rounded-lg px-2.5 py-2 text-[11px] ${
-                desk.state.stopReason ? "bg-amber-300/8 text-amber-200" : "bg-fall/8 text-rose-200"
+                desk.state.stopReason ? "bg-amber-300/8 text-amber-200" : "bg-amber-300/8 text-amber-200"
               }`}
             >
-              {desk.state.stopReason ?? desk.state.lastError ?? measurement?.error}
+              {desk.state.stopReason ?? failure}
             </p>
           )}
         </div>
@@ -589,11 +601,15 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
                 </span>
                 <p className="mt-3 text-[13px] font-semibold text-white">No qualified barrier</p>
                 <p className="mt-1 max-w-[240px] text-[11.5px] text-slate-500">
-                  {measurement?.error ??
-                    (decision && decision.action === "skip"
-                      ? decision.reason.slice(0, 180)
-                      : "The engine abstains rather than buying a barrier inside its own model error.")}
+                  {decision && decision.action === "skip"
+                    ? explainDerivTransport(decision.reason).slice(0, 180)
+                    : "The engine abstains rather than buying a barrier inside its own model error."}
                 </p>
+                {transportError && (
+                  <p className="mt-2 max-w-[240px] rounded-lg bg-amber-300/8 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-200">
+                    {transportError}
+                  </p>
+                )}
               </div>
             </div>
           )}

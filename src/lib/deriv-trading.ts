@@ -1,7 +1,10 @@
-import WebSocket from "ws";
 import type { Tick } from "@/lib/analysis";
-import { PUBLIC_WS, requestDerivOtp } from "@/lib/deriv-v1";
+import { requestDerivOtp } from "@/lib/deriv-v1";
 import { DerivError } from "@/lib/deriv-auth";
+export { DerivError };
+import { DerivSocket, derivEndpoints, withPublicSocket } from "@/lib/deriv-socket";
+
+export { DerivSocket, derivEndpoints, withPublicSocket };
 
 /**
  * Deriv Options API v1 — WebSocket surface.
@@ -18,27 +21,7 @@ import { DerivError } from "@/lib/deriv-auth";
  * required: Deriv closes idle sessions, and the docs recommend every 30 s.
  */
 
-const PING_MS = 25_000;
-const REQUEST_TIMEOUT_MS = 12_000;
-
 type AnyMessage = Record<string, unknown>;
-type Pending = {
-  resolve: (value: AnyMessage) => void;
-  reject: (reason: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-};
-
-/**
- * Public gateway(s) to try, in order. `DERIV_WS_URL` overrides — used to reach a
- * regional gateway when the public edge is blocked from a host, or to point the
- * feed at a local test double.
- */
-export function derivEndpoints(): string[] {
-  const override = process.env.DERIV_WS_URL?.trim();
-  return override ? [override] : [PUBLIC_WS];
-}
-
-export { DerivError };
 
 function asNumber(value: unknown, fallback = 0): number {
   const n = typeof value === "string" ? Number(value) : typeof value === "number" ? value : NaN;
@@ -65,131 +48,6 @@ function pick(obj: unknown, ...keys: string[]): unknown {
   return current;
 }
 
-/** One Deriv v1 WebSocket session with keep-alive and request/response matching. */
-export class DerivSocket {
-  private socket: WebSocket;
-  private pending = new Map<number, Pending>();
-  private counter = 0;
-  private closed = false;
-  private pingTimer: ReturnType<typeof setInterval> | null = null;
-
-  private constructor(socket: WebSocket) {
-    this.socket = socket;
-    socket.on("message", (raw) => this.handle(raw.toString()));
-    socket.on("close", () => this.failAll("Deriv socket closed"));
-    socket.on("error", () => this.failAll("Deriv socket error"));
-    this.pingTimer = setInterval(() => {
-      if (this.socket.readyState === WebSocket.OPEN) {
-        try {
-          this.socket.send(JSON.stringify({ ping: 1 }));
-        } catch {
-          /* the close handler will clean up */
-        }
-      }
-    }, PING_MS);
-    this.pingTimer.unref?.();
-  }
-
-  static async connect(url: string, timeoutMs = 12_000): Promise<DerivSocket> {
-    const socket = await new Promise<WebSocket>((resolve, reject) => {
-      const ws = new WebSocket(url, {
-        handshakeTimeout: timeoutMs,
-        perMessageDeflate: false,
-        headers: { Origin: "https://api.derivws.com" },
-      });
-      const timer = setTimeout(() => {
-        ws.terminate();
-        reject(new DerivError("Deriv connection timed out", "connect_timeout"));
-      }, timeoutMs);
-      timer.unref?.();
-      ws.once("open", () => {
-        clearTimeout(timer);
-        resolve(ws);
-      });
-      ws.once("error", (error) => {
-        clearTimeout(timer);
-        reject(
-          new DerivError(error instanceof Error ? error.message : "Deriv connection failed", "connect_failed"),
-        );
-      });
-    });
-    return new DerivSocket(socket);
-  }
-
-  /** Connect to the public market-data gateway (no credentials). */
-  static publicGateway(): Promise<DerivSocket> {
-    // `DERIV_WS_URL` honours the same override as the feed hub, so a host that
-    // must use a regional gateway (or a local double for verification) works
-    // here too.
-    return DerivSocket.connect(derivEndpoints()[0] ?? PUBLIC_WS);
-  }
-
-  private handle(raw: string) {
-    let message: AnyMessage;
-    try {
-      message = JSON.parse(raw) as AnyMessage;
-    } catch {
-      return;
-    }
-    const reqId = typeof message.req_id === "number" ? message.req_id : undefined;
-    if (reqId === undefined) return;
-    const pending = this.pending.get(reqId);
-    if (!pending) return;
-    this.pending.delete(reqId);
-    clearTimeout(pending.timer);
-    const error = message.error as { code?: string; message?: string } | undefined;
-    if (error) {
-      pending.reject(new DerivError(error.message ?? "Deriv request failed", error.code ?? "api_error"));
-      return;
-    }
-    pending.resolve(message);
-  }
-
-  private failAll(reason: string) {
-    this.closed = true;
-    if (this.pingTimer) clearInterval(this.pingTimer);
-    this.pingTimer = null;
-    for (const [, pending] of this.pending) {
-      clearTimeout(pending.timer);
-      pending.reject(new DerivError(reason, "socket_closed"));
-    }
-    this.pending.clear();
-  }
-
-  request<T extends AnyMessage = AnyMessage>(payload: AnyMessage): Promise<T> {
-    if (this.closed || this.socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new DerivError("Deriv socket is not open", "socket_closed"));
-    }
-    this.counter += 1;
-    const reqId = this.counter;
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(reqId);
-        reject(new DerivError("Deriv request timed out", "timeout"));
-      }, REQUEST_TIMEOUT_MS);
-      timer.unref?.();
-      this.pending.set(reqId, { resolve: resolve as (value: AnyMessage) => void, reject, timer });
-      this.socket.send(JSON.stringify({ ...payload, req_id: reqId }));
-    });
-  }
-
-  close() {
-    if (this.pingTimer) clearInterval(this.pingTimer);
-    this.pingTimer = null;
-    this.closed = true;
-    for (const [, pending] of this.pending) {
-      clearTimeout(pending.timer);
-      pending.reject(new DerivError("Deriv session closed", "socket_closed"));
-    }
-    this.pending.clear();
-    try {
-      this.socket.close();
-    } catch {
-      this.socket.terminate();
-    }
-  }
-}
-
 /* ------------------------------------------------------------------ */
 /* Public market data                                                 */
 /* ------------------------------------------------------------------ */
@@ -214,6 +72,17 @@ export async function fetchDerivTicks(symbol: string, count = 240): Promise<Tick
   } finally {
     socket.close();
   }
+}
+
+/**
+ * The same history read, on a socket the caller already holds.
+ *
+ * Used by the Touch cycle so the measurement and the quote ladder share one
+ * handshake. Two connections where one will do is how a per-IP limit gets hit.
+ */
+export async function fetchDerivTicksOn(socket: DerivSocket, symbol: string, count = 240): Promise<Tick[]> {
+  const response = await socket.request({ ticks_history: symbol, style: "ticks", count, end: "latest" });
+  return ticksFromHistory(response);
 }
 
 export async function fetchDerivTicksSince(symbol: string, startEpoch: number, count = 60): Promise<Tick[]> {
@@ -442,44 +311,88 @@ export async function fetchProposal(input: {
   durationUnit: string;
   currency?: string;
   barrier?: string | number | null;
+  /**
+   * An already-open socket to send this on.
+   *
+   * A ladder of barriers is one conversation about one market, and opening a
+   * connection per rung is what earned a 429 from Deriv's gateway. When a socket
+   * is supplied it is used and left open — the caller owns its lifetime.
+   */
+  socket?: DerivSocket;
 }): Promise<ProposalQuote | null> {
+  if (input.socket) return sendProposal(input.socket, input);
   const socket = await DerivSocket.publicGateway();
   try {
-    const payload: AnyMessage = {
-      proposal: 1,
-      amount: Number(input.stake.toFixed(2)),
-      basis: "stake",
-      contract_type: input.contractType,
-      currency: input.currency ?? "USD",
-      duration: input.duration,
-      duration_unit: input.durationUnit,
-      underlying_symbol: input.symbol,
-    };
-    // Digit contracts need the predicted digit; barrier contracts need a level.
-    if (input.barrier !== undefined && input.barrier !== null && input.barrier !== "") {
-      payload.barrier = String(input.barrier);
-    }
-    const response = await socket.request(payload);
-    const proposal = (response.proposal as AnyMessage) ?? {};
-    const askPrice = asNumber(proposal.ask_price, NaN);
-    const payout = asNumber(proposal.payout, NaN);
-    if (!Number.isFinite(askPrice) || askPrice <= 0 || !Number.isFinite(payout) || payout <= 0) return null;
-    return {
-      contractType: input.contractType,
-      // Profit rate relative to the money actually paid, not the nominal stake:
-      // Deriv's ask can differ from the stake, and using the stake would overstate
-      // the payout for any contract whose price does not equal the amount.
-      payout: (payout - askPrice) / askPrice,
-      askPrice,
-      payoutAmount: payout,
-      spot: Number.isFinite(asNumber(proposal.spot, NaN)) ? asNumber(proposal.spot, 0) : null,
-      longcode: typeof proposal.longcode === "string" ? proposal.longcode : "",
-    };
-  } catch {
-    return null;
+    return await sendProposal(socket, input);
   } finally {
     socket.close();
   }
+}
+
+/**
+ * Split a Deriv refusal from a broken connection.
+ *
+ * `fetchProposal` returns `null` when Deriv declines to quote a contract — "not
+ * offered" is an answer about the market, and the caller's job is to try another
+ * barrier. A transport failure is not an answer, and swallowing it would report
+ * a rate-limited gateway as "nothing was quoted", which reads as an unprofitable
+ * market instead of a connection that needs retrying. So application errors
+ * become `null`; transport errors propagate.
+ */
+function isTransportFailure(error: unknown): boolean {
+  if (!(error instanceof DerivError)) return false;
+  return /socket|timed out|connect|send_failed/i.test(error.code);
+}
+
+/** The proposal payload + response parsing, shared by both call paths. */
+async function sendProposal(
+  socket: DerivSocket,
+  input: {
+    symbol: string;
+    contractType: string;
+    stake: number;
+    duration: number;
+    durationUnit: string;
+    currency?: string;
+    barrier?: string | number | null;
+  },
+): Promise<ProposalQuote | null> {
+  const payload: AnyMessage = {
+    proposal: 1,
+    amount: Number(input.stake.toFixed(2)),
+    basis: "stake",
+    contract_type: input.contractType,
+    currency: input.currency ?? "USD",
+    duration: input.duration,
+    duration_unit: input.durationUnit,
+    underlying_symbol: input.symbol,
+  };
+  // Digit contracts need the predicted digit; barrier contracts need a level.
+  if (input.barrier !== undefined && input.barrier !== null && input.barrier !== "") {
+    payload.barrier = String(input.barrier);
+  }
+  let response: AnyMessage;
+  try {
+    response = await socket.request(payload);
+  } catch (error) {
+    if (isTransportFailure(error)) throw error;
+    return null;
+  }
+  const proposal = (response.proposal as AnyMessage) ?? {};
+  const askPrice = asNumber(proposal.ask_price, NaN);
+  const payout = asNumber(proposal.payout, NaN);
+  if (!Number.isFinite(askPrice) || askPrice <= 0 || !Number.isFinite(payout) || payout <= 0) return null;
+  return {
+    contractType: input.contractType,
+    // Profit rate relative to the money actually paid, not the nominal stake:
+    // Deriv's ask can differ from the stake, and using the stake would overstate
+    // the payout for any contract whose price does not equal the amount.
+    payout: (payout - askPrice) / askPrice,
+    askPrice,
+    payoutAmount: payout,
+    spot: Number.isFinite(asNumber(proposal.spot, NaN)) ? asNumber(proposal.spot, 0) : null,
+    longcode: typeof proposal.longcode === "string" ? proposal.longcode : "",
+  };
 }
 
 export async function fetchDerivContract(

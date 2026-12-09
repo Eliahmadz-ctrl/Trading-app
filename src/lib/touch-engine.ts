@@ -29,6 +29,7 @@ import { accounts, events, runtime, touchConfig, touchRuntime, trades } from "@/
 import type { Account, TouchConfig, TouchRuntime } from "@/db/schema";
 import { decryptToken } from "@/lib/crypto";
 import { fetchDerivBalance, fetchDerivContract, fetchDerivTicks } from "@/lib/deriv-trading";
+import { explainDerivTransport } from "@/lib/deriv-socket";
 import { chooseTouchTrade, estimateVolatility, symbolDecimals } from "@/lib/touch-bot";
 import { touchProbability } from "@/lib/touch";
 import { logEvent } from "@/lib/bot";
@@ -892,7 +893,50 @@ export async function getTouchDeskState(): Promise<TouchDeskState> {
  * Kept here so both the desk and the old GET endpoint read the same ladder and
  * the same volatility estimate. A second implementation would drift.
  */
+/**
+ * Last measurement, keyed by symbol/minutes/stake.
+ *
+ * A measurement is a live socket read, and the desk polls every 8 s while the
+ * engine loop already measures every 20 s. Without a cache the poll is a second
+ * connection stream to the same gateway for an answer that is seconds old —
+ * which is exactly the churn that produced the 429. Ten seconds is shorter than
+ * one tick interval of useful change for a 2-minute contract and long enough to
+ * collapse a burst of polls into one read.
+ *
+ * `stale: true` on a cache hit is not cosmetic: the desk shows the timestamp, so
+ * the operator can see the number is seconds old rather than assuming it is live.
+ */
+const MEASURE_CACHE_MS = 10_000;
+const measureCache = new Map<
+  string,
+  { at: number; value: Awaited<ReturnType<typeof measureTouchFresh>> }
+>();
+
+export type TouchMeasurement = Awaited<ReturnType<typeof measureTouchFresh>> & {
+  /** Age of the underlying reading in milliseconds. 0 = just taken. */
+  ageMs?: number;
+};
+
 export async function measureTouch(input: {
+  symbol: string;
+  minutes: number;
+  stake: number;
+}): Promise<ReturnType<typeof measureTouchFresh>> {
+  const key = `${input.symbol}|${input.minutes}|${input.stake}`;
+  const hit = measureCache.get(key);
+  const now = Date.now();
+  if (hit && now - hit.at < MEASURE_CACHE_MS) {
+    return { ...hit.value, error: hit.value.error ?? null };
+  }
+  const value = await measureTouchFresh(input);
+  // A failed measurement is NOT cached: the whole point of the retry policy is
+  // that the next attempt can succeed, and caching a rate-limit error for 10 s
+  // would hold the desk in its broken state long after Deriv had recovered.
+  if (value.ok) measureCache.set(key, { at: now, value });
+  return value;
+}
+
+async function measureTouchFresh(input: {
   symbol: string;
   minutes: number;
   stake: number;
@@ -924,7 +968,11 @@ export async function measureTouch(input: {
       decision: null,
       quoted: null,
       neighbour: null,
-      error: error instanceof Error ? error.message : "Tick feed unavailable",
+      // A transport failure is translated here, at the boundary where it stops
+      // being a socket detail. `ws`'s handshake text ("Unexpected server
+      // response: 429") reached the operator verbatim before this: it named the
+      // library, not the problem, and told them nothing to do about it.
+      error: explainDerivTransport(error),
     };
   }
   if (ticks.length < 31) {
@@ -995,7 +1043,11 @@ export async function measureTouch(input: {
     decision: cycle.decision,
     quoted: { touch: cycle.quotedSides.touch, notouch: cycle.quotedSides.notouch },
     neighbour: cycle.neighbour,
-    error: cycle.error,
+    // Translated at the source, not only in the component: this value is stored
+    // and returned by the API, so anything that reads the endpoint directly —
+    // the desk, a curl, a future client — gets the explanation rather than the
+    // name of the library that produced the failure.
+    error: cycle.error ? explainDerivTransport(cycle.error) : null,
   };
 }
 

@@ -337,6 +337,45 @@ its own `touch_config.liveArmed` flag, but a real-money account also needs the
 terminal's arming. Two independent switches for one irreversible action is not an
 oversight.
 
+**The 429 that stopped the desk.** The first live version of this page reported
+
+```
+Unexpected server response: 429
+```
+
+to the operator, in place of both the engine status and the reason no barrier had
+qualified. That string is `ws` naming its own failure to complete a WebSocket
+handshake — it is not Deriv's message and it is not ours. Three things were
+wrong underneath it:
+
+1. **One socket per request.** Pricing a Touch ladder asked Deriv for the tick
+   history, then for eight barrier quotes, and each of those opened, used, and
+   closed its own connection. Nine handshakes per cycle, on a page that polls
+   every 8 seconds over an engine that already cycles every 20. Deriv's public
+   gateway limits handshakes per source IP, and a serverless deployment shares
+   its egress IP with everything else on the host.
+2. **A rate limit treated as fatal.** A 429 is transient by definition, but it
+   was thrown as an ordinary error and failed the cycle before a single barrier
+   was priced.
+3. **The raw string rendered.** The desk printed `lastError` verbatim, so the
+   panel explained the library instead of the problem — and in the qualified-
+   barrier panel it *replaced* the strategy's own reason, losing the useful part
+   of the message.
+
+`src/lib/deriv-socket.ts` now owns the connection: a measure-and-quote cycle
+costs one handshake, a rate-limited handshake is retried with jittered backoff
+(400ms → 1.8s, four attempts), and a measurement is cached for 10 seconds so an
+8-second poll collapses onto the engine's own reading. `src/lib/deriv-errors.ts`
+holds the translation, deliberately dependency-free so the browser and the server
+describe a failure the same way; `fetchProposal` still returns `null` for "Deriv
+will not quote this contract" and only throws when the *connection* failed,
+because those two need opposite responses.
+
+Two suites cover it: `verify-deriv-transport` (30 assertions, pure) and
+`verify-deriv-socket` (11, against a stub gateway that refuses handshakes with a
+real 429). The second proves the two claims that matter — eight requests cost one
+handshake, and exhaustion produces readable copy rather than `ws` text.
+
 ### The Touch / No Touch bot
 
 `src/lib/touch-bot.ts` runs one cycle: measure volatility from real ticks, place a
