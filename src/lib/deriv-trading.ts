@@ -369,17 +369,19 @@ export async function fetchContractsFor(input: {
 }): Promise<{ barrier: string | null; barriers: string[]; longcode: string; durationMax: string | null }[]> {
   const socket = await DerivSocket.publicGateway();
   try {
-    const payload: AnyMessage = {
+    // Deriv's `contracts_for` rejects the request outright when `contract_type`
+    // is supplied alongside the others ("Input validation failed: contract_type,
+    // currency, product_type"). Ask for everything and filter here instead.
+    const response = await socket.request({
       contracts_for: input.symbol,
       currency: input.currency ?? "USD",
       product_type: "basic",
-    };
-    if (input.contractType) payload.contract_type = [input.contractType];
-    const response = await socket.request(payload);
+    });
     const available = (pick(response, "contracts_for", "available") as unknown[]) ?? [];
     const out: { barrier: string | null; barriers: string[]; longcode: string; durationMax: string | null }[] = [];
     for (const entry of available) {
       const row = entry as AnyMessage;
+      if (input.contractType && asString(row.contract_type, "") !== input.contractType) continue;
       const barriers = Array.isArray(row.barriers)
         ? (row.barriers as unknown[]).map((b) => asString(b, "")).filter((b) => b.length > 0)
         : [];

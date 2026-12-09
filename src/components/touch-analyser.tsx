@@ -32,6 +32,8 @@ type QuoteRow = {
   impliedProbability: number | null;
   modelledProbability: number | null;
   gap: number | null;
+  barrier: number | null;
+  distancePct: number | null;
   requiredVolMultiple: number | null;
   error: string | null;
 };
@@ -264,6 +266,7 @@ export function TouchAnalyser() {
                 <thead>
                   <tr className="text-[9.5px] uppercase tracking-[0.09em] text-slate-500">
                     <th className="pb-2 pr-3 font-semibold">Side</th>
+                    <th className="pb-2 pr-3 font-semibold">Barrier</th>
                     <th className="pb-2 pr-3 font-semibold">Quoted payout</th>
                     <th className="pb-2 pr-3 font-semibold">Break-even</th>
                     <th className="pb-2 pr-3 font-semibold">Market implies</th>
@@ -275,6 +278,9 @@ export function TouchAnalyser() {
                   {data.quotes.map((row) => (
                     <tr className="border-t border-white/6" key={row.mode}>
                       <td className="py-2 pr-3 font-semibold text-white">{row.mode === "touch" ? "Touch" : "No Touch"}</td>
+                      <td className="py-2 pr-3 text-slate-300">
+                        {row.barrier === null ? "—" : `${row.barrier.toFixed(2)} (${row.distancePct?.toFixed(3)}%)`}
+                      </td>
                       <td className="py-2 pr-3 text-slate-300">{row.payout === null ? "—" : pct(row.payout)}</td>
                       <td className="py-2 pr-3 text-slate-400">{row.breakEven === null ? "—" : pct(row.breakEven, 2)}</td>
                       <td className="py-2 pr-3 text-slate-300">

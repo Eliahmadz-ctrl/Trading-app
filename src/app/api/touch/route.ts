@@ -89,7 +89,19 @@ export async function GET(request: Request) {
   // ---- live quotes at a representative barrier --------------------
   // Deriv's one-touch barriers are expressed as an absolute level in the proposal.
   const probeRatio = 0.001; // 0.1% away
-  const probeBarrier = Number((spot * (1 + probeRatio)).toFixed(5));
+  // Deriv rejects barriers quoted finer than the symbol's own tick precision, so
+  // derive the precision from the observed prices rather than assuming 5 places.
+  // A 2-decimal index with a 5-decimal barrier is a validation error, not a quote.
+  const decimals = (() => {
+    for (const tick of [...ticks].reverse()) {
+      const text = String(tick.quote);
+      const dot = text.indexOf(".");
+      if (dot >= 0) return Math.min(5, text.length - dot - 1);
+    }
+    return 2;
+  })();
+  const roundBarrier = (value: number) => Number(value.toFixed(decimals));
+  const probeBarrier = roundBarrier(spot * (1 + probeRatio));
 
   // Deriv durations for these contracts are minute-based; 5 minutes is the
   // smallest common horizon and matches the ladder's default.
@@ -101,6 +113,8 @@ export async function GET(request: Request) {
     quoted: boolean;
     payout: number | null;
     breakEven: number | null;
+    barrier: number | null;
+    distancePct: number | null;
     impliedProbability: number | null;
     modelledProbability: number | null;
     gap: number | null;
@@ -110,24 +124,54 @@ export async function GET(request: Request) {
 
   {
     for (const [mode, contractType] of [["touch", "ONETOUCH"], ["notouch", "NOTOUCH"]] as const) {
-      const modelled = mode === "touch"
+      // Placeholder; recomputed below once we know which barrier was quoted.
+      let modelled = mode === "touch"
         ? touchProbability(probeRatio, vol.perSecond, horizon)
         : 1 - (touchProbability(probeRatio, vol.perSecond, horizon) ?? 0);
 
+      // Try the computed barrier first, then whatever levels Deriv itself
+      // publishes. Deriv constrains touch barriers to a discrete set, so the
+      // computed level is frequently not one of them — that is a fact about the
+      // venue, not a failure, and the offered level is the one worth pricing.
+      const offered = ladder
+        .flatMap((row) => row.barriers)
+        .map((value) => Number(value))
+        .filter((value) => Number.isFinite(value) && value > 0)
+        .slice(0, 3);
+      const candidates = [...new Set([probeBarrier, ...offered])];
+
       let quote = null;
       let quoteError: string | null = null;
-      try {
-        quote = await fetchProposal({
-          symbol,
-          contractType,
-          stake,
-          duration: probeMinutes,
-          durationUnit: "m",
-          barrier: probeBarrier,
-        });
-        if (!quote) quoteError = "Deriv did not quote this barrier";
-      } catch (error) {
-        quoteError = error instanceof Error ? error.message : "Quote failed";
+      let quotedBarrier: number | null = null;
+      for (const candidate of candidates) {
+        try {
+          const attempt = await fetchProposal({
+            symbol,
+            contractType,
+            stake,
+            duration: probeMinutes,
+            durationUnit: "m",
+            barrier: candidate,
+          });
+          if (attempt) {
+            quote = attempt;
+            quotedBarrier = candidate;
+            break;
+          }
+        } catch (error) {
+          quoteError = error instanceof Error ? error.message : "Quote failed";
+        }
+      }
+      if (!quote) {
+        quoteError = quoteError ?? `Deriv quoted none of ${candidates.length} candidate barrier(s)`;
+      }
+
+      // Recompute against the barrier that was actually priced: the model figure
+      // is meaningless if it describes a different level from the quote.
+      if (quotedBarrier !== null) {
+        const actualRatio = Math.abs(quotedBarrier - spot) / spot;
+        const pTouch = touchProbability(actualRatio, vol.perSecond, horizon);
+        modelled = pTouch === null ? null : mode === "touch" ? pTouch : 1 - pTouch;
       }
 
       // A binary quote at stake S paying P implies the market's probability:
@@ -146,8 +190,10 @@ export async function GET(request: Request) {
         impliedProbability: implied,
         modelledProbability: modelled,
         gap: implied !== null && modelled !== null ? implied - modelled : null,
-        requiredVolMultiple: breakEven !== null
-          ? requiredVolatilityMultiple(mode, probeRatio, vol.perSecond, horizon, breakEven)
+        barrier: quotedBarrier,
+        distancePct: quotedBarrier === null ? null : (Math.abs(quotedBarrier - spot) / spot) * 100,
+        requiredVolMultiple: breakEven !== null && quotedBarrier !== null
+          ? requiredVolatilityMultiple(mode, Math.abs(quotedBarrier - spot) / spot, vol.perSecond, horizon, breakEven)
           : null,
         error: quoteError,
       });
@@ -192,6 +238,7 @@ export async function GET(request: Request) {
     probeBarrier,
     probeDistancePct: probeRatio * 100,
     probeMinutes,
+    barrierDecimals: decimals,
     ladderError,
     quotes,
     breakEvenBarrier,
