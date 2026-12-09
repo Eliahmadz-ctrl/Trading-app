@@ -8,6 +8,8 @@ import { useLiveSymbol } from "@/lib/deriv-stream";
 import { explainDerivTransport } from "@/lib/deriv-errors";
 import { useNow } from "@/lib/use-now";
 import type { TouchDeskState, TouchLedgerRow, TouchTradeView } from "@/lib/touch-engine";
+
+type EngineMode = "paper" | "demo" | "live";
 import { MARKETS } from "@/lib/analysis";
 
 /**
@@ -177,6 +179,11 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
   const running = desk.state.running;
   const activeAccount = desk.accounts.find((account) => account.id === desk.activeAccountId) ?? null;
   const openLeg = desk.legs.find((leg) => leg.status === "open") ?? null;
+  // A funded order that Deriv rejected leaves a `failed` leg with its reason. It
+  // was stored and never shown, so the only evidence was the trade counter not
+  // moving — the least debuggable outcome possible for the one mode that spends
+  // real money.
+  const latestFailedLeg = desk.legs.find((leg) => leg.status === "failed") ?? null;
 
   const decision = measurement?.decision ?? null;
   const plan = decision && decision.action === "trade" ? decision.plan : null;
@@ -240,7 +247,44 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
   }, [desk.legs]);
 
   const hasDemo = desk.accounts.some((account) => account.accountType === "demo");
-  const hasLive = desk.accounts.some((account) => account.accountType === "live");
+  // Deriv stores a real-money account as `account_type: "real"`, never "live" —
+  // the DB and the API both use the venue's word. Comparing against "live" here
+  // meant a connected real account was invisible to this panel, so the Live mode
+  // looked permanently unavailable. "Not demo" is the honest test.
+  const hasLive = desk.accounts.some((account) => account.accountType !== "demo");
+
+  /**
+   * Which mode the engine will start in.
+   *
+   * It is NOT stored in `touch_config`: the engine's mode lives in
+   * `touch_runtime.engineMode`, written by the start action and read by the gate
+   * on every cycle. The desk therefore has to carry the operator's choice in the
+   * request body — and it used to hardcode it:
+   *
+   *     call("start", { mode: config.autoTrade ? "paper" : "paper" })
+   *
+   * Both branches of that ternary are the same string, so the desk could only
+   * ever start in paper. A demo account sat in the rail below and there was no
+   * control anywhere that connected it to the engine. That is not a default that
+   * needs changing; it is a decision the operator was never offered.
+   */
+  const engineMode = desk.state.engineMode as EngineMode;
+  const [startMode, setStartMode] = useState<EngineMode>(
+    engineMode === "demo" || engineMode === "live" ? engineMode : "demo",
+  );
+
+  // The selector follows the engine once it is running, so the control always
+  // shows what is actually executing rather than what was last clicked.
+  const shownMode: EngineMode = running ? engineMode : startMode;
+
+  // A funded mode needs an account that is actually connected and matches it.
+  // Checked here so the button is disabled with a reason, rather than sending a
+  // start that the gate will refuse on the next cycle — a refusal the operator
+  // would only see after the engine had already begun running.
+  const accountReady =
+    activeAccount !== null &&
+    activeAccount.status === "connected" &&
+    (startMode === "demo" ? activeAccount.accountType === "demo" : activeAccount.accountType !== "demo");
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 pb-16 sm:px-6">
@@ -296,11 +340,16 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
           ) : (
             <button
               type="button"
-              onClick={() => void call("start", { mode: config.autoTrade ? "paper" : "paper" })}
-              disabled={busy !== null}
+              onClick={() => void call("start", { mode: startMode })}
+              disabled={busy !== null || (startMode !== "paper" && !accountReady)}
+              title={
+                startMode !== "paper" && !accountReady
+                  ? "Select a connected demo account below before starting in demo mode"
+                  : undefined
+              }
               className="btn btn-primary !py-2 text-[12.5px]"
             >
-              ▶ Start engine
+              ▶ Start {startMode} engine
             </button>
           )}
         </div>
@@ -457,6 +506,75 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
             </div>
           </div>
 
+          {/* Mode selector.
+              The engine's mode is decided at start and read by the gate every
+              cycle, so it belongs here — next to Execution — not buried in a
+              start button whose mode was hardcoded. Disabled while running
+              because switching mode mid-session would mix paper legs and funded
+              legs in one P&L; stop first, and the control says so. */}
+          <div className="mt-3">
+            <span className="field-label">Engine mode</span>
+            <div className="mt-1 grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ["paper", "Paper", "Simulated", true],
+                  ["demo", "Demo", hasDemo ? "Deriv demo" : "no account", hasDemo],
+                  ["live", "Live", hasLive ? "real money" : "no account", hasLive],
+                ] as const
+              ).map(([mode, label, hint, available]) => {
+                const selected = shownMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={running || !available || busy !== null}
+                    onClick={() => setStartMode(mode)}
+                    title={
+                      running
+                        ? "Stop the engine before changing mode"
+                        : !available
+                          ? "Connect an account of this type on the terminal first"
+                          : undefined
+                    }
+                    className={`rounded-lg border px-2 py-1.5 text-left transition ${
+                      selected
+                        ? mode === "live"
+                          ? "border-fall/45 bg-fall/10"
+                          : mode === "demo"
+                            ? "border-sky-300/40 bg-sky-300/10"
+                            : "border-lime/35 bg-lime/[0.06]"
+                        : "border-white/8 bg-black/25"
+                    } ${running || !available ? "opacity-60" : "hover:border-white/20"}`}
+                  >
+                    <span
+                      className={`block text-[11.5px] font-semibold ${
+                        selected
+                          ? mode === "live"
+                            ? "text-rose-200"
+                            : mode === "demo"
+                              ? "text-sky-200"
+                              : "text-lime"
+                          : "text-slate-300"
+                      }`}
+                    >
+                      {label}
+                    </span>
+                    <span className="block text-[9.5px] text-slate-500">{hint}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1.5 text-[10px] leading-relaxed text-slate-500">
+              {running
+                ? `Running in ${engineMode.toUpperCase()}. Stop the engine to change mode.`
+                : startMode === "paper"
+                  ? "Paper needs no account. Legs settle locally against the barrier rule."
+                  : accountReady
+                    ? `${startMode === "demo" ? "Demo" : "Live"} orders are placed on Deriv and settled from its own contract record.`
+                    : `No connected ${startMode} account — add one on the terminal, or run in paper.`}
+            </p>
+          </div>
+
           <div className="mt-3 grid grid-cols-2 gap-2">
             <label>
               <span className="field-label">Duration</span>
@@ -547,6 +665,14 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
               Read the playbook →
             </Link>
           </div>
+          {latestFailedLeg?.error && (
+            <p className="mt-2 rounded-lg bg-fall/8 px-2.5 py-2 text-[11px] text-rose-200">
+              <span className="font-semibold">
+                {latestFailedLeg.mode === "demo" ? "Demo" : "Live"} order failed on {latestFailedLeg.symbol}
+              </span>{" "}
+              — {explainDerivTransport(latestFailedLeg.error)} No leg was opened, so the session counters are untouched.
+            </p>
+          )}
           {(desk.state.stopReason || failure) && (
             <p
               className={`mt-2 rounded-lg px-2.5 py-2 text-[11px] ${

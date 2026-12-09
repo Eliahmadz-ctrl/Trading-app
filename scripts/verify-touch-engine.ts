@@ -296,5 +296,70 @@ check("touching exactly counts", settleBarrierLeg({ contractType: "ONETOUCH", ba
 // No ticks is not evidence of anything, and must not settle as a win.
 check("empty window does not settle", settleBarrierLeg({ contractType: "NOTOUCH", barrier: 510, ticks: [] }), null);
 
+/* ------------------------------------------------------------------ */
+/* Demo mode is reachable, and reachable for the right reasons         */
+/* ------------------------------------------------------------------ */
+//
+// The desk shipped a start button whose mode was `config.autoTrade ? "paper" :
+// "paper"` — a ternary with identical branches. It could only ever start in
+// paper, so a connected demo account was decoration: the operator had no control
+// anywhere that connected it to the engine. These assertions pin the wiring,
+// because the failure mode is silent — paper works perfectly, so nothing looks
+// broken while the funded path is unreachable.
+
+const deskSrc = readFileSync(new URL("../src/components/touch-desk.tsx", import.meta.url), "utf8");
+ok(
+  "the start button sends the chosen mode",
+  /call\("start", \{\s*mode:\s*startMode\s*\}\)/.test(deskSrc),
+);
+// Strip comments first: the old bug is quoted in an explanatory comment above the
+// fix, and a naive match on the source reads that as a live call. Asserting over
+// code only, not prose about code.
+const deskCode = deskSrc
+  .replace(/\/\*[\s\S]*?\*\//g, "")
+  .split("\n")
+  .filter((line) => !line.trim().startsWith("//"))
+  .join("\n");
+const startCalls = deskCode.match(/call\("start",[^)]*\)/g) ?? [];
+check("exactly one start call on the desk", startCalls.length, 1);
+ok("that call is not hardcoded to paper", !/mode:\s*"paper"\s*:\s*"paper"/.test(deskCode));
+// Deriv stores a real-money account as "real". Testing for "live" hid it.
+ok(
+  "a real account counts as live-mode capable",
+  /accountType !== "demo"/.test(deskSrc),
+);
+ok("the desk offers a demo mode choice", /"demo",\s*"Demo"/.test(deskSrc));
+
+// The gate must still refuse a mode/account mismatch — reachability must not
+// have been bought by loosening the guard.
+const mismatch = evaluateTouchGate(config(), state({ running: true, engineMode: "demo" }), {
+  openLegs: 0,
+  account: { ...liveAccount, isVirtual: false },
+  now: NOW,
+  balance: 1000,
+});
+check("demo refuses a real account", mismatch.allowed, false);
+ok("the refusal names the mismatch", /selected account is real/.test(mismatch.reason));
+
+const okDemo = evaluateTouchGate(config(), state({ running: true, engineMode: "demo" }), {
+  openLegs: 0,
+  account: { ...demoAccount, isVirtual: true },
+  now: NOW,
+  balance: 1000,
+});
+check("demo accepts a virtual account", okDemo.allowed, true);
+check("demo is not silently downgraded to paper", okDemo.mode, "demo");
+
+// An unreadable token must fail loudly and locally, not reach Deriv as "".
+const tokenSource = readFileSync(new URL("../src/lib/touch-engine.ts", import.meta.url), "utf8");
+ok("an unreadable token is refused before any venue call", /function resolveAccountToken/.test(tokenSource));
+ok("the refusal says the cause is local", /APP_SECRET is missing or has changed/.test(tokenSource));
+// `resolveAccountToken` is allowed to call decryptToken — it is the wrapper. What
+// must not exist is a call site that talks to Deriv straight from a raw decrypt.
+// One call inside the wrapper, one in a doc comment above it.
+check("only the wrapper decrypts", (tokenSource.match(/decryptToken\(/g) ?? []).length, 1);
+// The declaration plus the three call sites that used to decrypt inline.
+check("every venue call goes through the wrapper", (tokenSource.match(/resolveAccountToken\(/g) ?? []).length, 4);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);

@@ -28,6 +28,31 @@ import { db } from "@/db";
 import { accounts, events, runtime, touchConfig, touchRuntime, trades } from "@/db/schema";
 import type { Account, TouchConfig, TouchRuntime } from "@/db/schema";
 import { decryptToken } from "@/lib/crypto";
+import { DerivError } from "@/lib/deriv-auth";
+
+/**
+ * Decrypt a stored token, and refuse loudly if it comes back empty.
+ *
+ * `decryptToken` returns `""` when there is no `APP_SECRET` or when the ciphertext
+ * was written with a different key. Sending that empty string to Deriv produces a
+ * venue error about the token, which reads as "your token is bad" when the real
+ * fault is local key management — and the operator has no way to tell the
+ * difference. Paper mode never decrypts anything, so this failure is invisible
+ * until someone starts a demo engine for the first time, which is precisely when
+ * they are least able to debug it.
+ */
+function resolveAccountToken(account: { loginId: string; token: string }): string {
+  const token = decryptToken(account.token);
+  if (!token) {
+    throw new DerivError(
+      `The stored Deriv token for ${account.loginId} could not be decrypted. ` +
+        "Nothing was sent to Deriv. APP_SECRET is missing or has changed since the account was connected — " +
+        "restore that variable, or reconnect the account on the terminal.",
+      "token_unreadable",
+    );
+  }
+  return token;
+}
 import { fetchDerivBalance, fetchDerivContract, fetchDerivTicks } from "@/lib/deriv-trading";
 import { explainDerivTransport } from "@/lib/deriv-socket";
 import { chooseTouchTrade, estimateVolatility, symbolDecimals } from "@/lib/touch-bot";
@@ -253,7 +278,7 @@ async function settleFundedLegs(): Promise<void> {
     if (!account) continue;
     try {
       const contract = await fetchDerivContract(
-        decryptToken(account.token),
+        resolveAccountToken(account),
         account.loginId,
         leg.contractId,
         account.appId,
@@ -434,7 +459,7 @@ async function executeTouchCycle(trigger: "auto" | "manual"): Promise<TouchEngin
     account:
       gate.allowed && gate.mode !== "paper" && activeAccount
         ? {
-            token: decryptToken(activeAccount.token),
+            token: resolveAccountToken(activeAccount),
             loginId: activeAccount.loginId,
             appId: activeAccount.appId,
             currency: activeAccount.currency,
@@ -1129,7 +1154,7 @@ async function refreshTouchBalances(): Promise<void> {
   const rows = await db.select().from(accounts).where(eq(accounts.status, "connected"));
   for (const row of rows) {
     try {
-      const balance = await fetchDerivBalance(decryptToken(row.token), row.loginId, row.appId);
+      const balance = await fetchDerivBalance(resolveAccountToken(row), row.loginId, row.appId);
       if (balance !== null && Number.isFinite(balance)) {
         await db
           .update(accounts)

@@ -122,7 +122,15 @@ async function tradingSocket(token: string, accountId: string, appId?: string | 
   // and a rewritten "rejected the token" hides whether it was the token, the
   // app id or the OTP endpoint that refused.
   const url = await requestDerivOtp(token, accountId, appId);
-  return DerivSocket.connect(url);
+  // Retry the handshake on the authenticated socket too.
+  //
+  // Two reasons. The gateway rate-limits handshakes per source IP regardless of
+  // who is asking, so a 429 here is the same transient pause it is on the public
+  // socket. And this socket has a side effect the public one does not: an OTP URL
+  // is single-use and the engine calls this once per funded leg placed *and* once
+  // per open leg on every settlement pass — so a single refused handshake used to
+  // leave a leg unsettleable until the next cycle happened to succeed.
+  return DerivSocket.connectWithRetry(url, { attempts: 3 });
 }
 
 export function toDerivContractType(side: "RISE" | "FALL"): "CALL" | "PUT" {
