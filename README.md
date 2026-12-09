@@ -284,8 +284,8 @@ round-trips back to break-even.
 
 ### The Touch / No Touch bot
 
-`src/lib/touch-bot.ts` runs one cycle: measure volatility from real ticks, quote a
-barrier ladder on both sides, decide, and optionally place a single order.
+`src/lib/touch-bot.ts` runs one cycle: measure volatility from real ticks, place a
+barrier ladder on one side, decide, and optionally place a single order.
 
 The decision rule is not "which side wins more often". It is **expectancy over
 the quoted break-even**:
@@ -295,12 +295,36 @@ clearance = modelled probability - 1 / (1 + quoted payout rate)
 trade only if clearance >= minClearance and probability >= 50%
 ```
 
-Candidate ranking is by expectancy in money terms, with ties broken toward the
-higher win probability. Ranking by clearance in probability *points* was the first
-implementation and it was wrong: a No Touch contract with a 7.7% win rate showed
-"+5.7 points" and ranked above a 92% contract, because a 20% error on 7.7% is two
-points. Points are not comparable across win rates, so long shots dominated. A 50%
-win-probability floor now excludes them outright.
+Ranking by clearance in probability *points* was the first implementation and it
+was wrong: a No Touch contract with a 7.7% win rate showed "+5.7 points" and ranked
+above a 92% contract, because a 20% error on 7.7% is two points. Points are not
+comparable across win rates, so long shots dominated. A 50% win-probability floor
+excludes them outright.
+
+Among the barriers that clear that hurdle, the bot buys the **nearest** one
+(`barrierPolicy: "nearest"`, the default). The qualifying set is ordered by
+distance and the first entry wins, which is the same thing as minimising distance
+over that set — stated that way because the barrier's distance is the number being
+chosen on.
+
+Two things this rule is not:
+
+- It is not a higher hurdle. A nearer rung still has to clear break-even by
+  `minClearance` on its *own* quote, and Deriv pays less for it. Often the
+  qualifying set is a single rung and the policy changes nothing.
+- It is not maximum expectancy. On a live R_75 cycle the nearest qualifying rung
+  modelled +3.2 points at 0.020% while the 0.040% rung carried +7.2 points and a
+  much larger EV. The bot takes the 0.020% one. That is a deliberate trade of EV
+  for win probability, and it is the right trade when the model is known to be
+  optimistic: a high-probability bet loses rarely, so a model error is a smaller
+  fraction of its outcomes. `barrierPolicy: "best-ev"` restores the old behaviour
+  and is pinned by a test, so the choice is visible rather than assumed.
+
+The ladder is single-sided and starts at 0.01%. Quoting both sides thinly across
+the same band gave neither side the resolution to find its own crossover — Touch
+crosses near spot and No Touch far out — so `chooseQuoteLadder` places ~8 rungs on
+whichever side the measured volatility says is reachable, and quotes nothing at
+all when neither crossover lands inside the quotable band.
 
 At dtrader's quoted Touch payout ($1.00 → $1.20 at 2 minutes, so break-even is
 **83.3%**) the model has to be very sure to clear the bar, which means a barrier
