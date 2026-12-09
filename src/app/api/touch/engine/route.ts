@@ -6,6 +6,7 @@ import {
   resetTouchSession,
   runTouchEngineCycle,
   startTouchEngine,
+  tickTouchIfDue,
   stopTouchEngine,
   updateTouchConfig,
 } from "@/lib/touch-engine";
@@ -30,6 +31,21 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   try {
     ensureTouchRuntime();
+    // Reading the desk is what drives the engine on a host with no background
+    // process. `tickTouchIfDue` is a no-op unless the engine is running and its
+    // last cycle is genuinely stale, so a fast poll cannot turn into a cycle
+    // storm — that guard is the whole reason this is safe to call here.
+    //
+    // `?tick=0` opts out, used by the desk's own frequent poll so that a single
+    // page visit does not trigger two cycles (one from the page render, one from
+    // the poll a second later).
+    if (url.searchParams.get("tick") !== "0") {
+      try {
+        await tickTouchIfDue();
+      } catch {
+        /* the desk still renders; the engine's own error surfaces on next read */
+      }
+    }
     const desk = await getTouchDeskState();
 
     if (url.searchParams.get("measure") === "1") {

@@ -1095,12 +1095,68 @@ function loopState() {
   return (globalForTouchLoop.__pulsebotTouchLoop ??= { timer: null, inFlight: false });
 }
 
+/** How stale the last cycle may get before an incoming request advances it. */
+const STALE_CYCLE_MS = 25_000;
+
+/**
+ * Advance the engine if it is running and overdue.
+ *
+ * On a long-lived server the interval below is the driver and this is a no-op.
+ * On a serverless host (Vercel) there is **no process between requests**: the
+ * `setInterval` is created, the request ends, and the timer dies with it. The
+ * engine therefore only ever ticks when something asks it to — which is why a
+ * running desk could sit with `lastCycleAt` frozen for six minutes while the
+ * page reported "RUNNING" and the open leg passed its expiry unsettled.
+ *
+ * This is the honest fix for that shape of deployment: a cron hits
+ * `/api/touch/tick`, whose handler calls this. It is also called by the desk's
+ * polling GET, so the engine keeps moving even when no scheduler is configured —
+ * slowly, but moving, instead of stopped.
+ *
+ * Deliberately NOT called by every route: settlement and quoting cost a socket,
+ * and answering a page load with a trading cycle on every request would replace
+ * the rate-limit problem this file just fixed with a worse one.
+ */
+export async function tickTouchIfDue(): Promise<{ ran: boolean; reason: string }> {
+  const loop = loopState();
+  if (loop.inFlight) return { ran: false, reason: "A cycle is already running" };
+
+  const { state } = await ensureTouchRows();
+  if (!state.running) return { ran: false, reason: "Engine is stopped" };
+
+  // `lastCycleAt` is the shared clock. It is written at the end of every cycle,
+  // so it is accurate even across separate serverless invocations — unlike the
+  // in-process timer, which is only accurate within one.
+  const last = state.lastCycleAt ? new Date(state.lastCycleAt).getTime() : 0;
+  const age = Date.now() - last;
+  if (age < STALE_CYCLE_MS) {
+    return { ran: false, reason: `Last cycle was ${Math.round(age / 1000)}s ago` };
+  }
+
+  loop.inFlight = true;
+  try {
+    const cycle = await runTouchEngineCycle("auto");
+    if (!cycle) return { ran: false, reason: "A cycle was already in flight" };
+    return {
+      ran: true,
+      reason: cycle.placed
+        ? `Placed a Touch leg (trade #${cycle.placed.tradeId})`
+        : `Cycle ran — ${cycle.gate.allowed ? cycle.result.decision.action : `gate: ${cycle.gate.reason}`}`,
+    };
+  } finally {
+    loop.inFlight = false;
+  }
+}
+
 /**
  * Keep the Touch engine cycling while the process is alive.
  *
  * Same shape as the Rise/Fall loop: one interval, an in-flight flag so a slow
  * cycle cannot overlap itself, and an immediate resume after a restart if the
  * engine was left running.
+ *
+ * This only works where the process outlives the request. `tickTouchIfDue` is the
+ * path that works on serverless; see its note.
  */
 export function startTouchLoop(): void {
   const loop = loopState();

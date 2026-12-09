@@ -361,5 +361,50 @@ check("only the wrapper decrypts", (tokenSource.match(/decryptToken\(/g) ?? []).
 // The declaration plus the three call sites that used to decrypt inline.
 check("every venue call goes through the wrapper", (tokenSource.match(/resolveAccountToken\(/g) ?? []).length, 4);
 
+/* ------------------------------------------------------------------ */
+/* The engine must be driven by something on a serverless host         */
+/* ------------------------------------------------------------------ */
+//
+// The live bug: `engineMode: paper`, `running: true`, and `lastCycleAt` frozen
+// for six minutes while the open leg sat past its expiry. The 20-second interval
+// is created during a request and dies with it — Vercel keeps no process alive
+// between requests. A running engine therefore only ticked when someone loaded
+// the page, and the page said "RUNNING" the whole time.
+//
+// The fix is a staleness-gated tick that works from a cron and from the desk's
+// own poll. What must not regress is the gate: a fast poll must never turn into
+// a cycle storm, because that is the rate-limit problem again.
+
+const tickSource = readFileSync(new URL("../src/lib/touch-engine.ts", import.meta.url), "utf8");
+ok("a due-checked tick exists", /export async function tickTouchIfDue/.test(tickSource));
+ok("the tick refuses while stopped", /if \(!state\.running\) return \{ ran: false/.test(tickSource));
+ok("the tick is gated on staleness", /const STALE_CYCLE_MS = 25_000/.test(tickSource));
+ok(
+  "staleness is measured from lastCycleAt, not the in-process timer",
+  /const last = state\.lastCycleAt/.test(tickSource),
+);
+ok("the tick cannot overlap itself", /if \(loop\.inFlight\) return \{ ran: false/.test(tickSource));
+
+const tickRoute = readFileSync(new URL("../src/app/api/touch/tick/route.ts", import.meta.url), "utf8");
+ok("a cron endpoint exists", /tickTouchIfDue/.test(tickRoute));
+ok("the cron endpoint is secret-guarded", /CRON_SECRET/.test(tickRoute));
+
+const vercel = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8")) as {
+  crons?: Array<{ path: string; schedule: string }>;
+};
+const cron = (vercel.crons ?? []).find((entry) => entry.path === "/api/touch/tick");
+ok("a schedule is configured for it", cron !== undefined);
+ok("the schedule is at most one minute", cron ? cron.schedule === "* * * * *" : false);
+
+// The desk poll must be able to opt out of ticking, or one page visit triggers
+// two cycles a second apart.
+const engineRoute = readFileSync(new URL("../src/app/api/touch/engine/route.ts", import.meta.url), "utf8");
+ok("the desk read advances the engine", /tickTouchIfDue\(\)/.test(engineRoute));
+ok("the poll can opt out", /searchParams\.get\("tick"\) !== "0"/.test(engineRoute));
+
+// And the desk has to show the staleness it is now able to detect.
+const deskSource = readFileSync(new URL("../src/components/touch-desk.tsx", import.meta.url), "utf8");
+ok("the desk warns about a stalled engine", /has not run a cycle for/.test(deskSource));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);

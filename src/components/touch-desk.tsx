@@ -103,11 +103,21 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
     payoutRate: 0.2,
   });
 
-  const refresh = useCallback(async (measure = false) => {
+  const refresh = useCallback(async (measure = false, allowTick = true) => {
     try {
-      const query = measure
-        ? `?measure=1&symbol=${encodeURIComponent(config.symbol)}&minutes=${config.durationMinutes}&stake=${config.stake}`
-        : "";
+      // `tick=0` on the frequent poll. The first read of a page visit advances
+      // the engine if it is due; the 8-second poll must not, or a single visit
+      // would keep resetting the staleness guard's own clock. The `.get("tick")
+      // !== "0"` check in the route is what this relies on.
+      const params = new URLSearchParams();
+      if (measure) {
+        params.set("measure", "1");
+        params.set("symbol", config.symbol);
+        params.set("minutes", String(config.durationMinutes));
+        params.set("stake", String(config.stake));
+      }
+      if (!allowTick) params.set("tick", "0");
+      const query = params.toString() ? `?${params.toString()}` : "";
       const response = await fetch(`/api/touch/engine${query}`, { cache: "no-store" });
       const json = (await response.json()) as {
         ok: boolean;
@@ -127,7 +137,7 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
   // First paint measures immediately so the verdict is populated without a click.
   useEffect(() => {
     const kickoff = setTimeout(() => void refresh(true), 0);
-    const timer = setInterval(() => void refresh(false), 8_000);
+    const timer = setInterval(() => void refresh(false, false), 8_000);
     return () => {
       clearTimeout(kickoff);
       clearInterval(timer);
@@ -217,6 +227,16 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
   };
 
   const running = desk.state.running;
+
+  // How long since the engine last completed a cycle. `useNow` re-renders on a
+  // timer, so this stays honest without an extra request.
+  const cycleAgeMs = desk.state.lastCycleAt ? now - new Date(desk.state.lastCycleAt).getTime() : null;
+  const staleCycle =
+    running && cycleAgeMs !== null && cycleAgeMs > 90_000
+      ? cycleAgeMs > 3_600_000
+        ? `${Math.round(cycleAgeMs / 3_600_000)}h`
+        : `${Math.round(cycleAgeMs / 60_000)} min`
+      : null;
 
   const activeAccount = desk.accounts.find((account) => account.id === desk.activeAccountId) ?? null;
   const openLeg = desk.legs.find((leg) => leg.status === "open") ?? null;
@@ -610,6 +630,17 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
                 the account is healthy, and nothing joins them because paper mode
                 is selected. Saying it here is cheaper than letting the operator
                 infer it from an empty trade list. */}
+            {/* A running engine that has not cycled recently is the exact failure
+                that produced "nothing is happening": the state says RUNNING, the
+                process is gone, and only the timestamp tells the truth. */}
+            {running && staleCycle && (
+              <p className="mt-2 rounded-lg bg-amber-300/8 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-200">
+                The engine has not run a cycle for {staleCycle}. A running engine normally cycles every 20 seconds.
+                {engineMode !== "paper" && " While it is stalled, no order can be placed."} It advances on the next
+                page load, or from the scheduled tick if one is configured.
+              </p>
+            )}
+
             {running && engineMode === "paper" && (hasDemo || hasLive) && (
               <p className="mt-2 rounded-lg bg-amber-300/8 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-200">
                 Paper mode is running, so no order reaches Deriv. Your{" "}
