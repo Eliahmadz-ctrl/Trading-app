@@ -24,10 +24,17 @@
 
 import { DerivError } from "@/lib/deriv-auth";
 import { decryptToken } from "@/lib/crypto";
-import { fetchDerivBalance, fetchProposal } from "@/lib/deriv-trading";
+import {
+  fetchDerivBalance,
+  fetchDerivTicks,
+  fetchProposal,
+  withPublicSocket,
+} from "@/lib/deriv-trading";
 import { requestDerivOtp } from "@/lib/deriv-v1";
 import { DerivSocket } from "@/lib/deriv-socket";
 import { explainDerivTransport } from "@/lib/deriv-errors";
+import { estimateVolatility } from "@/lib/touch";
+import { roundToSymbol, symbolDecimals } from "@/lib/touch-bot";
 
 export type PreflightStep = {
   /** Stable id, so the UI can point at the failing stage. */
@@ -154,32 +161,82 @@ export async function preflightAccount(input: {
     socket.close();
   }
 
-  /* 6. Proposal — the deepest honest check. This is the same call the engine
-        makes before deciding, so a failure here is a failure it would hit too. */
+  /* 6. Proposal — the deepest honest check.
+        This must quote the way the engine does, or it reports a failure the
+        engine would never hit.
+
+        It used to send a bare `proposal` for ONETOUCH with no barrier at all.
+        A Touch contract is *defined* by its barrier, so Deriv has nothing to
+        price and refuses — which this read as "the barrier ladder would have
+        priced nothing, the engine would correctly abstain". It wouldn't: the
+        engine builds a ladder of real barriers and quotes each one. The rail
+        therefore showed a hard red cross, and the desk told the operator that
+        demo trading was impossible, when every other rail had passed and the
+        engine was perfectly capable of pricing.
+
+        So: read a spot, build the same kind of barrier the ladder would use,
+        and ask for that. One socket for the probe rungs — a ladder over separate
+        handshakes is what earned the 429 this file's neighbour was written for. */
   try {
-    const quote = await fetchProposal({
-      symbol: input.symbol,
-      contractType: "ONETOUCH",
-      stake: input.stake,
-      duration: input.minutes,
-      durationUnit: "m",
-      currency: input.account.currency,
-    });
-    if (!quote) {
+    const ticks = await fetchDerivTicks(input.symbol, 60);
+    if (ticks.length < 5) {
       push(
         "proposal",
         "Deriv quotes a Touch contract",
         false,
-        "Deriv returned no usable quote for ONETOUCH on the public feed. The barrier ladder would have priced " +
-          "nothing, so the engine would correctly abstain.",
+        `Only ${ticks.length} tick(s) came back for ${input.symbol}, so no barrier could be placed against a spot.`,
+      );
+      return finish(input.mode, steps);
+    }
+    const spot = ticks[ticks.length - 1].quote;
+    const decimals = symbolDecimals(ticks);
+    const vol = estimateVolatility(ticks);
+    const horizonSeconds = input.minutes * 60;
+    // Travel the model expects over the contract's life, floored at 0.01% so a
+    // dead-calm market still produces an in-range barrier rather than spot ± 0.
+    const expectedTravelPct = Math.max(0.01, (vol?.perSecond ?? 0) * Math.sqrt(horizonSeconds) * 100);
+    const probeDistances = [1, 0.75, 1.5].map((scale) => (spot * expectedTravelPct * scale) / 100);
+
+    const probes = await withPublicSocket(async (socket) => {
+      const out: number[] = [];
+      for (const distance of probeDistances) {
+        const barrier = roundToSymbol(spot + distance, decimals);
+        if (barrier === spot) continue;
+        const quote = await fetchProposal({
+          symbol: input.symbol,
+          contractType: "ONETOUCH",
+          stake: input.stake,
+          duration: input.minutes,
+          durationUnit: "m",
+          currency: input.account.currency,
+          barrier,
+          socket,
+        });
+        if (quote) {
+          out.push(barrier);
+          return { quotedBarrier: barrier, quote };
+        }
+      }
+      return { quotedBarrier: null, quote: null };
+    });
+
+    if (!probes.quote) {
+      push(
+        "proposal",
+        "Deriv quotes a Touch contract",
+        false,
+        `Deriv priced none of ${probeDistances.length} barriers around spot ${spot} on ${input.symbol}. ` +
+          "That is a real refusal about this market — the engine's ladder would find nothing to buy either.",
       );
     } else {
+      const { quote, quotedBarrier } = probes;
       push(
         "proposal",
         "Deriv quotes a Touch contract",
         true,
-        `Quoted ask ${quote.askPrice.toFixed(2)} for a ${quote.payoutAmount.toFixed(2)} payout ` +
-          `(${(quote.payout * 100).toFixed(1)}% profit rate) — break-even ${((1 / (1 + quote.payout)) * 100).toFixed(1)}%.`,
+        `Quoted barrier ${quotedBarrier} against spot ${spot}: ask ${quote.askPrice.toFixed(2)} for a ` +
+          `${quote.payoutAmount.toFixed(2)} payout (${(quote.payout * 100).toFixed(1)}% profit rate) — break-even ` +
+          `${((1 / (1 + quote.payout)) * 100).toFixed(1)}%. This is the call the engine makes before it buys.`,
       );
     }
   } catch (caught) {

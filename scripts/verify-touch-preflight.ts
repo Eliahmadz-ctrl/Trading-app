@@ -80,16 +80,38 @@ async function main() {
   // call time, which is why setting it here is enough.
   process.env.DERIV_WS_URL = `ws://127.0.0.1:${wsPort}/public`;
 
+  // Every proposal the preflight sends, so the test can assert it carries a
+  // barrier instead of relying on the stub being lenient.
+  const proposalPayloads: Array<{ barrier?: string }> = [];
+
   wss.on("connection", (ws) => {
     const client = ws as Ws;
     client.on("message", (raw) => {
-      const req = JSON.parse(String(raw)) as { req_id?: number; ping?: number; balance?: number; proposal?: number };
+      const req = JSON.parse(String(raw)) as {
+        req_id?: number;
+        ping?: number;
+        balance?: number;
+        proposal?: number;
+        ticks_history?: string;
+        barrier?: string;
+      };
       if (req.ping) return;
+      if (req.ticks_history) {
+        // A flat-ish series at a 2-decimal precision, so symbolDecimals() and the
+        // volatility estimate both have real input to work from.
+        const history = Array.from({ length: 60 }, (_, i) => ({
+          epoch: 1_700_000_000 + i * 2,
+          quote: Number((513.4 + Math.sin(i / 3) * 0.35).toFixed(2)),
+        }));
+        client.send(JSON.stringify({ req_id: req.req_id, history: { prices: history.map((h) => h.quote), times: history.map((h) => h.epoch) } }));
+        return;
+      }
       if (req.balance) {
         client.send(JSON.stringify({ req_id: req.req_id, balance: { balance: 10147.25 } }));
         return;
       }
       if (req.proposal) {
+        proposalPayloads.push(req);
         if (quoteBehaviour === "none") {
           client.send(JSON.stringify({ req_id: req.req_id, proposal: { id: "p", ask_price: 0, payout: 0 } }));
           return;
@@ -141,6 +163,18 @@ async function main() {
   ok("the summary claims nothing about profitability", !/edge|profit guaranteed/i.test(good.summary));
   ok("the quote step reports the break-even", /break-even/i.test(good.steps.at(-1)!.detail));
 
+  /* 1b. The proposal check must quote a real barrier.
+        Regression: it used to send a bare ONETOUCH proposal with no barrier,
+        which Deriv cannot price — a Touch contract is defined by its barrier. The
+        check failed with a red cross and the desk told the operator that demo
+        trading was impossible, when the engine prices a whole ladder of barriers
+        every cycle. Assert the payload itself, not just that the step passed, so
+        a stub that accepts anything cannot hide the regression. */
+  ok("every proposal sends a barrier", proposalPayloads.length > 0 && proposalPayloads.every((p) => typeof p.barrier === "string" && p.barrier.length > 0));
+  ok("the quoted barrier is numeric", proposalPayloads.every((p) => Number.isFinite(Number(p.barrier))));
+  ok("the proposal step names the barrier it priced", /barrier/i.test(good.steps.at(-1)!.detail));
+  ok("the failure detail does not claim the engine would abstain", !/engine would correctly abstain/i.test(good.summary));
+
   /* 2. A demo engine pointed at a real account fails BEFORE the network. */
   const mismatch = await preflightAccount({
     account: account({ accountType: "real" }),
@@ -179,7 +213,7 @@ async function main() {
   const unquotable = await preflightAccount({ account: account(), mode: "demo", ...base });
   quoteBehaviour = "ok";
   check("no quote fails", unquotable.failed, "proposal");
-  ok("it says the engine would abstain", /abstain/i.test(unquotable.summary));
+  ok("it explains it as a refusal about the market", /real refusal|priced none/i.test(unquotable.summary));
 
   /* 7. The preflight can never place an order. */
   const source = await import("node:fs").then((fs) =>
