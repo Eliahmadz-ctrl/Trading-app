@@ -177,6 +177,28 @@ export function evaluateTouchGate(
  * samples its own ticks, and only its own record of the contract says what
  * happened.
  */
+/**
+ * Did a barrier leg win, judged from the ticks in its window?
+ *
+ * Exported because it is the one piece of Touch P&L that is pure arithmetic and
+ * therefore worth pinning. The convention is easy to get backwards: on a
+ * NOTOUCH contract the *absence* of a touch is a win, which is the opposite
+ * instinct to every other "did it go up" rule in this codebase.
+ *
+ * Returns null when the window is empty — an absent tick series is not evidence
+ * that the barrier was never reached, and settling a No Touch as a win on no
+ * data is exactly the kind of error that makes a backtest look great.
+ */
+export function settleBarrierLeg(input: {
+  contractType: string;
+  barrier: number;
+  ticks: Array<{ epoch: number; quote: number }>;
+}): "won" | "lost" | null {
+  if (input.ticks.length === 0) return null;
+  const touched = input.ticks.some((tick) => tick.quote >= input.barrier);
+  return input.contractType === "ONETOUCH" ? (touched ? "won" : "lost") : touched ? "lost" : "won";
+}
+
 async function settlePaperLegs(): Promise<void> {
   const open = await db
     .select()
@@ -197,11 +219,9 @@ async function settlePaperLegs(): Promise<void> {
     const barrier = leg.barrier;
     if (barrier === null) continue;
 
-    const touched = window.some((tick) => (leg.contractType === "ONETOUCH" ? tick.quote >= barrier : tick.quote <= barrier));
-    // Double-barrier semantics: an ONETOUCH wins if price reached the barrier,
-    // a NOTOUCH wins if it never did. Note this is the opposite convention to
-    // Rise/Fall — the "side" here is the contract, not the direction of price.
-    const won = leg.contractType === "ONETOUCH" ? touched : !touched;
+    const outcome = settleBarrierLeg({ contractType: leg.contractType, barrier, ticks: window });
+    if (outcome === null) continue; // no ticks in the window: not settleable
+    const won = outcome === "won";
     const expirySpot = window.length > 0 ? window[window.length - 1].quote : null;
     const profit = won ? Number(((leg.payout ?? leg.stake * 1.2) - leg.stake).toFixed(2)) : -leg.stake;
 

@@ -6,7 +6,7 @@
 // that reads a small sample as proof. Both are pure functions, so they are
 // testable without a database or a socket.
 import { readFileSync } from "node:fs";
-import { evaluateTouchGate, buildTouchLedger } from "../src/lib/touch-engine";
+import { evaluateTouchGate, buildTouchLedger, settleBarrierLeg } from "../src/lib/touch-engine";
 import type { TouchConfig, TouchRuntime, Account } from "../src/db/schema";
 import type { TouchTradeView } from "../src/lib/touch-engine";
 
@@ -281,6 +281,20 @@ ok("no trade row is written before the gate", gateCall > 0 && gateCall < tradeIn
 // Paper legs must be settled before the gate runs, or a stop-loss fires late.
 const settleCall = engineSource.indexOf("await settlePaperLegs()");
 ok("settlement precedes the gate", settleCall > 0 && settleCall < gateCall);
+
+// ---- paper settlement ------------------------------------------------
+// The convention that is easy to invert: a NOTOUCH wins when price never
+// reached the level. Getting this backwards would invert every paper result.
+const reach = [{ epoch: 1, quote: 500 }, { epoch: 3, quote: 505 }, { epoch: 5, quote: 502 }];
+const stayLow = [{ epoch: 1, quote: 500 }, { epoch: 3, quote: 501 }, { epoch: 5, quote: 502 }];
+check("touch wins when the barrier is reached", settleBarrierLeg({ contractType: "ONETOUCH", barrier: 504, ticks: reach }), "won");
+check("touch loses when it is not", settleBarrierLeg({ contractType: "ONETOUCH", barrier: 510, ticks: reach }), "lost");
+check("no touch wins when it is not reached", settleBarrierLeg({ contractType: "NOTOUCH", barrier: 510, ticks: stayLow }), "won");
+check("no touch loses when it is reached", settleBarrierLeg({ contractType: "NOTOUCH", barrier: 504, ticks: reach }), "lost");
+// Touch on the exact level counts as touched — Deriv settles on >=, not >.
+check("touching exactly counts", settleBarrierLeg({ contractType: "ONETOUCH", barrier: 505, ticks: reach }), "won");
+// No ticks is not evidence of anything, and must not settle as a win.
+check("empty window does not settle", settleBarrierLeg({ contractType: "NOTOUCH", barrier: 510, ticks: [] }), null);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);
