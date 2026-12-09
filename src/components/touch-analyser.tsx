@@ -305,7 +305,7 @@ export function TouchAnalyser() {
             the model&apos;s, the usual reason is that the model is wrong — most often because the barrier is a
             &ldquo;no-touch&rdquo; priced on a volatility surface this simple single-sigma formula does not capture.
             Treating the gap as free money is the exact mistake this panel exists to prevent. To prove an edge you
-            need a settled record, which is what the expectancy ledger above measures.
+            need a settled record, which the expectancy ledger on the Rise / Fall terminal measures.
           </div>
 
           <p className="mt-3 text-[10.5px] leading-relaxed text-slate-500">

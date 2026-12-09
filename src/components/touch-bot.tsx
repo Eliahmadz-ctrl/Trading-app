@@ -309,7 +309,7 @@ export function TouchBot({ accounts }: { accounts: TouchBotAccount[] }) {
             Modelled probabilities come from a single-sigma reflection-principle model. Deriv prices the same
             barrier from its own volatility surface, so a positive clearance means the model disagrees with the
             venue — not that the venue is wrong. Only settled results can distinguish the two, which is what the
-            expectancy ledger above measures.
+            expectancy ledger on the Rise / Fall terminal measures.
           </p>
         </>
       )}
