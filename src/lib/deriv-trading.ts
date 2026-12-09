@@ -278,6 +278,14 @@ export async function placeDerivTrade(input: {
   appId?: string | null;
   symbol: string;
   side: "RISE" | "FALL";
+  /**
+   * Deriv contract type, when the caller needs a contract that is not a plain
+   * Rise/Fall — Touch and No Touch in particular. Defaults from `side`.
+   */
+  contractType?: string;
+  /** Barrier level for touch/barrier contracts. Must match the symbol's own
+   *  tick precision or Deriv rejects the proposal. */
+  barrier?: number | string | null;
   stake: number;
   duration: number;
   durationUnit: string;
@@ -285,17 +293,21 @@ export async function placeDerivTrade(input: {
 }): Promise<DerivTradeResult> {
   const socket = await tradingSocket(input.token, input.accountId, input.appId);
   try {
-    const proposalResponse = await socket.request({
+    const proposalPayload: AnyMessage = {
       proposal: 1,
       amount: Number(input.stake.toFixed(2)),
       basis: "stake",
-      contract_type: toDerivContractType(input.side),
+      contract_type: input.contractType ?? toDerivContractType(input.side),
       currency: input.currency ?? "USD",
       duration: input.duration,
       duration_unit: input.durationUnit,
       // v1 renamed `symbol` → `underlying_symbol`.
       underlying_symbol: input.symbol,
-    });
+    };
+    if (input.barrier !== undefined && input.barrier !== null && input.barrier !== "") {
+      proposalPayload.barrier = String(input.barrier);
+    }
+    const proposalResponse = await socket.request(proposalPayload);
     const proposal = (proposalResponse.proposal as AnyMessage) ?? {};
     const proposalId = asString(proposal.id);
     const askPrice = asNumber(proposal.ask_price, NaN);

@@ -1,0 +1,132 @@
+// Verifies the Touch/No Touch bot's decision logic.
+// Run: npx tsx scripts/verify-touch-bot.ts
+//
+// The headline case uses the REAL quote from the user's dtrader screen:
+// $1.00 stake -> $1.20 payout at 2 minutes on Volatility 100. That is a +20%
+// profit rate, so break-even is 83.3% - and the bot must behave correctly under
+// that brutal hurdle, not under a flattering 92%.
+import { chooseTouchTrade, probeBarriers, symbolDecimals, roundToSymbol, touchBreakEvenReport } from "../src/lib/touch-bot";
+import { estimateVolatility, touchProbability } from "../src/lib/touch";
+
+let pass = 0, fail = 0;
+const check = (label: string, got: unknown, want: unknown, tol = 1e-9) => {
+  const ok = typeof got === "number" && typeof want === "number" ? Math.abs(got - want) <= tol : JSON.stringify(got) === JSON.stringify(want);
+  if (ok) { pass++; } else { fail++; console.log("FAIL", label, "got", got, "want", want); }
+};
+
+// Real R_100 ticks, measured earlier: per-tick vol ~0.0251%, 2s spacing.
+const ticks = Array.from({ length: 300 }, (_, i) => ({
+  epoch: 1000 + i * 2,
+  quote: 500 * Math.exp(0.0002508 * Math.sin(i * 1.7)),
+}));
+const vol = estimateVolatility(ticks)!;
+check("vol measured", vol !== null, true);
+
+// ---- the real dtrader quote ----------------------------------------
+const DT = { spot: 500, vol, horizonSeconds: 120 };
+const beAt20 = 1 / 1.20;
+check("break-even at +20% payout", beAt20, 0.833333, 0.000001);
+
+// The clearance over 83.3% collapses fast with distance: at 0.02% away the model
+// says 92.3% (+9.0 points), and by 0.04% it is 84.6% (+1.3 points), which the
+// bot must refuse because a 1.5-point model error flips the sign.
+const p002 = touchProbability(0.0002, vol.perSecond, 120)!;
+const p004 = touchProbability(0.0004, vol.perSecond, 120)!;
+check("0.02% away models ~92%", p002, 0.923, 0.01);
+check("0.04% away models ~85%", p004, 0.846, 0.01);
+
+const quote004 = chooseTouchTrade({
+  ...DT,
+  quotes: [{ side: "touch", barrier: 500.1, payoutRate: 0.20 }],  // 0.02% away
+});
+check("close barrier is tradeable", quote004.action, "trade");
+if (quote004.action === "trade") {
+  check("picks touch", quote004.plan.side, "touch");
+  check("clearance positive", quote004.plan.clearance > 0, true);
+  check("contract type", quote004.plan.contractType, "ONETOUCH");
+}
+
+// ---- the refusal case: a barrier too far to ever clear 83.3% -------
+const far = chooseTouchTrade({
+  ...DT,
+  quotes: [{ side: "touch", barrier: 502.0, payoutRate: 0.20 }], // 0.4% away
+});
+check("distant barrier refused", far.action, "skip");
+
+// A barrier that models ABOVE break-even but only barely must still be refused:
+// this is the case that separates a real margin of safety from a rounding
+// difference dressed up as an edge.
+const thin = chooseTouchTrade({
+  ...DT,
+  quotes: [{ side: "touch", barrier: 500.2, payoutRate: 0.20 }], // 0.04% -> +1.3 points
+});
+check("thin clearance refused", thin.action, "skip");
+
+// ---- No Touch at a distant barrier, same economics ----------------
+// At +20% payout No Touch needs 83.3% too, i.e. must be far away.
+const noTouchFar = chooseTouchTrade({
+  ...DT,
+  quotes: [{ side: "notouch", barrier: 505.0, payoutRate: 0.20 }], // 1% away
+});
+check("distant no-touch tradeable", noTouchFar.action, "trade");
+if (noTouchFar.action === "trade") check("picks notouch", noTouchFar.plan.side, "notouch");
+
+// ---- clearance threshold is enforced, not decorative --------------
+// A quote at break-even exactly must be refused: zero clearance.
+const pAtBarrier = touchProbability(0.0005, vol.perSecond, 120)!;
+const zeroClearance = chooseTouchTrade({
+  ...DT,
+  quotes: [{ side: "touch", barrier: 500.25, payoutRate: 1 / pAtBarrier - 1 }],
+  config: { minClearance: 0.03 },
+});
+check("zero-clearance quote refused", zeroClearance.action, "skip");
+
+// ---- ranking: clearance over break-even, not raw probability ------
+// A HIGH-probability contract with a terrible payout must lose to a
+// lower-probability contract with a good payout, if clearance favours it.
+const ranked = chooseTouchTrade({
+  ...DT,
+  quotes: [
+    { side: "touch", barrier: 500.05, payoutRate: 0.02 },  // 0.01% -> ~96%, pays 2%
+    { side: "touch", barrier: 500.1, payoutRate: 1.5 },    // 0.02% -> ~92%, pays 150%
+  ],
+});
+if (ranked.action === "trade") {
+  check("ranks by clearance not probability", ranked.plan.payoutRate, 1.5, 0.001);
+}
+
+// ---- distance band -------------------------------------------------
+const tooClose = chooseTouchTrade({
+  ...DT,
+  quotes: [{ side: "touch", barrier: 500.001, payoutRate: 0.05 }],
+  config: { minDistancePct: 0.01 },
+});
+check("sub-tick barrier refused", tooClose.action, "skip");
+
+// ---- no quotes at all ----------------------------------------------
+check("no quotes -> skip", chooseTouchTrade({ ...DT, quotes: [] }).action, "skip");
+// ---- degenerate inputs ---------------------------------------------
+check("zero vol -> skip", chooseTouchTrade({ ...DT, vol: { ...vol, perSecond: 0 }, quotes: [{ side: "touch", barrier: 500.2, payoutRate: 0.2 }] }).action, "skip");
+check("zero spot -> skip", chooseTouchTrade({ ...DT, spot: 0, quotes: [{ side: "touch", barrier: 1, payoutRate: 0.2 }] }).action, "skip");
+
+// ---- barrier helpers -----------------------------------------------
+check("decimals from 2dp ticks", symbolDecimals([{ quote: 503.25 }]), 2);
+check("decimals from 5dp ticks", symbolDecimals([{ quote: 41.12345 }]), 5);
+check("round to 2dp", roundToSymbol(504.9371, 2), 504.94);
+const probes = probeBarriers(500, 2);
+check("probes on both sides", probes.some((b) => b > 500) && probes.some((b) => b < 500), true);
+check("probes all above zero", probes.every((b) => b > 0), true);
+
+// ---- report --------------------------------------------------------
+const rep = touchBreakEvenReport(vol, 120, 0.20);
+check("report break-even", rep.breakEven, 0.8333, 0.0001);
+check("report touch distance", rep.touchDistancePct! > 0, true);
+// a worse payout needs a much closer barrier
+const repBad = touchBreakEvenReport(vol, 120, 0.05);
+check("worse payout needs closer barrier", repBad.touchDistancePct! < rep.touchDistancePct!, true);
+
+console.log(`\n${pass} passed, ${fail} failed`);
+console.log(`\nAt the dtrader quote ($1 -> $1.20, 2 min, 83.3% break-even):`);
+console.log(`  Touch needs the barrier within ${rep.touchDistancePct!.toFixed(3)}% of spot`);
+console.log(`  No Touch needs it beyond ${rep.notouchDistancePct!.toFixed(3)}%`);
+process.exit(fail > 0 ? 1 : 0);

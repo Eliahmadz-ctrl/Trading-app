@@ -156,6 +156,8 @@ re-buying.
 | `GET /api/ledger` | Expectancy ledger: per-bucket win rate, Wilson interval, break-even, verdict |
 | `GET /api/contracts?symbol=R_100&stake=1` | Every Deriv option contract with its true win probability, a live quoted payout, and measured EV |
 | `GET /api/touch?symbol=R_100&horizon=300` | Touch/No Touch analysis: measured volatility, modelled touch probabilities, break-even barrier distance |
+| `GET /api/touch/bot?symbol=R_100` | Dry-run Touch/No Touch bot cycle: quote the barrier ladder, decide, report. Never orders |
+| `POST /api/touch/bot` | Same cycle with `{ execute: true, accountId }` to place one order |
 | `GET /api/health` | DB liveness + schema readiness |
 | `GET /api/cron` | Serverless heartbeat — advances one engine cycle (protect with `CRON_SECRET`) |
 
@@ -244,6 +246,58 @@ conservative direction, and stated rather than buried.
 real R_100 ticks, including that the probability ladder is monotone, that
 touch + no-touch is exactly 1, and that the computed break-even distance
 round-trips back to break-even.
+
+### The Touch / No Touch bot
+
+`src/lib/touch-bot.ts` runs one cycle: measure volatility from real ticks, quote a
+barrier ladder on both sides, decide, and optionally place a single order.
+
+The decision rule is not "which side wins more often". It is **expectancy over
+the quoted break-even**:
+
+```
+clearance = modelled probability - 1 / (1 + quoted payout rate)
+trade only if clearance >= minClearance and probability >= 50%
+```
+
+Candidate ranking is by expectancy in money terms, with ties broken toward the
+higher win probability. Ranking by clearance in probability *points* was the first
+implementation and it was wrong: a No Touch contract with a 7.7% win rate showed
+"+5.7 points" and ranked above a 92% contract, because a 20% error on 7.7% is two
+points. Points are not comparable across win rates, so long shots dominated. A 50%
+win-probability floor now excludes them outright.
+
+At dtrader's quoted Touch payout ($1.00 → $1.20 at 2 minutes, so break-even is
+**83.3%**) the model has to be very sure to clear the bar, which means a barrier
+within about 0.04% of spot — a couple of ticks. Clearance collapses fast:
+
+| Barrier distance | Touch wins | Clearance over 83.3% |
+| --- | --- | --- |
+| 0.01% | 96.1% | +12.8 pts |
+| 0.02% | 92.3% | +9.0 pts |
+| 0.03% | 88.5% | +5.1 pts |
+| 0.04% | 84.6% | +1.3 pts (refused) |
+| 0.05% | 80.9% | −2.5 pts |
+
+The 0.04% row is the important one: it models *above* break-even and is still
+refused, because +1.3 points is inside the model's own error. A bot that traded
+that would be trading a rounding difference.
+
+Execution is a separate act. `GET` never orders; `POST` needs `execute: true`
+**and** an explicit `accountId` — it will not pick an account for you — and the
+account must be `connected`. No `DERIV_APP_ID`, no order: the error says so
+rather than failing silently.
+
+```
+npx tsx scripts/verify-touch-bot.ts     # 26 assertions on the decision logic
+npx tsx scripts/verify-touch-cycle.ts   # 15 assertions, full cycle against a stub venue
+```
+
+The cycle test stands up a stub gateway that prices Touch from the *true*
+first-passage probability minus a configurable margin, then asserts the bot finds
+no edge at a 5% margin, finds one when the venue pays above fair, refuses without
+credentials, and actually places an order through the REST → OTP → socket path
+when everything lines up.
 
 ## The live feed (Deriv Options API v1)
 
