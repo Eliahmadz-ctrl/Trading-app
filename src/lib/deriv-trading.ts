@@ -369,14 +369,11 @@ export async function fetchContractsFor(input: {
 }): Promise<{ barrier: string | null; barriers: string[]; longcode: string; durationMax: string | null }[]> {
   const socket = await DerivSocket.publicGateway();
   try {
-    // Deriv's `contracts_for` rejects the request outright when `contract_type`
-    // is supplied alongside the others ("Input validation failed: contract_type,
-    // currency, product_type"). Ask for everything and filter here instead.
-    const response = await socket.request({
-      contracts_for: input.symbol,
-      currency: input.currency ?? "USD",
-      product_type: "basic",
-    });
+    // Deriv's `contracts_for` rejects the whole request when `contract_type` is
+    // supplied, and again when `currency` and `product_type` are ("Input
+    // validation failed: currency, product_type"). The symbol alone is what it
+    // accepts; filtering happens locally.
+    const response = await socket.request({ contracts_for: input.symbol });
     const available = (pick(response, "contracts_for", "available") as unknown[]) ?? [];
     const out: { barrier: string | null; barriers: string[]; longcode: string; durationMax: string | null }[] = [];
     for (const entry of available) {

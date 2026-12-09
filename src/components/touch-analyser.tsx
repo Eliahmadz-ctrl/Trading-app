@@ -289,11 +289,7 @@ export function TouchAnalyser() {
                       <td className="py-2 pr-3 text-slate-300">
                         {row.modelledProbability === null ? "—" : pct(row.modelledProbability)}
                       </td>
-                      <td
-                        className={`py-2 font-semibold ${
-                          row.gap === null ? "text-slate-500" : "text-amber-300"
-                        }`}
-                      >
+                      <td className={`py-2 font-semibold ${row.gap === null ? "text-slate-500" : "text-amber-300"}`}>
                         {row.gap === null ? (row.error ?? "not quoted") : `${row.gap >= 0 ? "+" : ""}${pct(row.gap)}`}
                       </td>
                     </tr>
@@ -302,6 +298,15 @@ export function TouchAnalyser() {
               </table>
             </div>
           )}
+
+          <div className="mt-3 rounded-xl border border-rose-400/25 bg-rose-400/[0.06] p-3.5 text-[11.5px] leading-relaxed text-rose-100">
+            <strong className="font-semibold">A positive gap is not an edge. Do not trade this column.</strong>{" "}
+            Deriv prices Touch off its own volatility estimate. When the market&apos;s implied probability sits below
+            the model&apos;s, the usual reason is that the model is wrong — most often because the barrier is a
+            &ldquo;no-touch&rdquo; priced on a volatility surface this simple single-sigma formula does not capture.
+            Treating the gap as free money is the exact mistake this panel exists to prevent. To prove an edge you
+            need a settled record, which is what the expectancy ledger above measures.
+          </div>
 
           <p className="mt-3 text-[10.5px] leading-relaxed text-slate-500">
             {data.model.method}. {data.model.assumption}
