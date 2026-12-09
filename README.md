@@ -153,6 +153,8 @@ re-buying.
 | `POST /api/backtest` | Replay the engine over recent ticks |
 | `GET /api/bot` | Full terminal state |
 | `POST /api/bot` | `start`, `stop`, `reset`, `config`, `cycle`, `connect`, `disconnect`, `select_account`, `arm_live` |
+| `GET /api/ledger` | Expectancy ledger: per-bucket win rate, Wilson interval, break-even, verdict |
+| `GET /api/contracts?symbol=R_100&stake=1` | Every Deriv option contract with its true win probability, a live quoted payout, and measured EV |
 | `GET /api/health` | DB liveness + schema readiness |
 | `GET /api/cron` | Serverless heartbeat — advances one engine cycle (protect with `CRON_SECRET`) |
 
@@ -161,6 +163,45 @@ your own auth/proxy before connecting a funded account you care about.
 
 > Deep dive: [DERIV-LIVE-FEED.md](./DERIV-LIVE-FEED.md) — endpoints, protocol, keep-alive, reconnect,
 > browser-vs-server trade-offs and the trading calls, with the sources behind each rule.
+
+## Which contracts can carry an edge
+
+`src/lib/contracts.ts` classifies every `contract_type` Deriv offers and, where the
+outcome is countable, states its **true win probability**. `GET /api/contracts`
+pairs that probability with a live proposal and returns the only number that
+decides a bet:
+
+```
+EV per trade = p x payout - (1 - p)
+```
+
+where `payout` is the profit rate on a win (0.92 for "+92%") taken from Deriv's own
+proposal, not from configuration. Three families fall out of it:
+
+| Family | Contracts | Why |
+| --- | --- | --- |
+| **Fixed 50/50** | `CALL`, `PUT`, `DIGITEVEN`, `DIGITODD`, `EXPIRYRANGE`, `EXPIRYMISS` | A single comparison on a driftless walk. Payout sits below even money, so EV is negative by a fixed, knowable amount. No filter changes it. |
+| **Countable** | `DIGITMATCH`, `DIGITDIFF`, `DIGITOVER`, `DIGITUNDER`, `TICKHIGH`, `TICKLOW`, `RUNHIGH`, `RUNLOW` | Probability is closed-form: `(9-barrier)/10` for Digit Over, `barrier/10` for Digit Under, `0.2` for High/Low Tick, `0.5^n` for Only Ups/Downs. Deriv prices from the same count, so a higher win rate buys a proportionally smaller payout. |
+| **Model-dependent** | `ONETOUCH`, `NOTOUCH`, `RANGE`, `UPORDOWN`, `ACCU`, `LBHIGH`/`LBLOW`/`LBHIGHLOW`, `MULTUP`/`MULTDOWN`, `VANILLALONGCALL`/`PUT`, `CALLSPREAD`/`PUTSPREAD`, `RESETCALL`/`PUT`, `ASIANU`/`ASIAND` | Settles on the whole price path, so no closed-form probability exists. These are the **only** contracts where a model of your own can disagree with the venue. |
+
+The third family is where research belongs, and the code says so by returning
+`null` for its probability rather than substituting 50%. On synthetic indices
+Deriv's own documentation states that historical patterns are coincidental, so the
+honest starting position is that no contract on this venue has a demonstrated
+edge — only one family where testing for one is meaningful.
+
+Two verification scripts pin the arithmetic:
+
+```
+npx tsx scripts/verify-contracts.ts   # 39 assertions on the probabilities and EV maths
+npx tsx scripts/verify-proposals.ts   # 13 assertions on quoting against a stub gateway
+```
+
+`scripts/verify-proposals.ts` uses a local stub that echoes `req_id` (as Deriv
+does) and prices payouts as `stake / p x (1 - margin)`. That makes the claim
+falsifiable: at a constant 8% margin, *every* contract — the 90% winner and the 10%
+winner alike — must come out at exactly −8% EV. If a future change makes a "high
+win rate" contract look attractive, that test fails.
 
 ## The live feed (Deriv Options API v1)
 

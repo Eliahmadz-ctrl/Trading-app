@@ -352,6 +352,81 @@ export async function placeDerivTrade(input: {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* Proposals — what Deriv actually quotes                              */
+/* ------------------------------------------------------------------ */
+
+export type ProposalQuote = {
+  contractType: string;
+  /** Net profit rate a win pays, as a fraction of stake (0.92 for "+92%"). */
+  payout: number;
+  /** Ask price as a fraction of stake, for reference. */
+  askPrice: number;
+  payoutAmount: number;
+  spot: number | null;
+  /** Deriv's own longcode, so the quote can be read back to a human. */
+  longcode: string;
+};
+
+/**
+ * Quote a contract without buying it.
+ *
+ * Used by the contract-analytics endpoint to compare what Deriv actually pays
+ * against the true probability of the outcome. A proposal is free and requires no
+ * account, so this is safe to run on demand from a public page.
+ *
+ * Returns null rather than throwing when Deriv refuses a combination: not every
+ * contract type exists on every symbol, and "unavailable here" is a legitimate
+ * answer that should not break a whole comparison table.
+ */
+export async function fetchProposal(input: {
+  symbol: string;
+  contractType: string;
+  stake: number;
+  duration: number;
+  durationUnit: string;
+  currency?: string;
+  barrier?: string | number | null;
+}): Promise<ProposalQuote | null> {
+  const socket = await DerivSocket.publicGateway();
+  try {
+    const payload: AnyMessage = {
+      proposal: 1,
+      amount: Number(input.stake.toFixed(2)),
+      basis: "stake",
+      contract_type: input.contractType,
+      currency: input.currency ?? "USD",
+      duration: input.duration,
+      duration_unit: input.durationUnit,
+      underlying_symbol: input.symbol,
+    };
+    // Digit contracts need the predicted digit; barrier contracts need a level.
+    if (input.barrier !== undefined && input.barrier !== null && input.barrier !== "") {
+      payload.barrier = String(input.barrier);
+    }
+    const response = await socket.request(payload);
+    const proposal = (response.proposal as AnyMessage) ?? {};
+    const askPrice = asNumber(proposal.ask_price, NaN);
+    const payout = asNumber(proposal.payout, NaN);
+    if (!Number.isFinite(askPrice) || askPrice <= 0 || !Number.isFinite(payout) || payout <= 0) return null;
+    return {
+      contractType: input.contractType,
+      // Profit rate relative to the money actually paid, not the nominal stake:
+      // Deriv's ask can differ from the stake, and using the stake would overstate
+      // the payout for any contract whose price does not equal the amount.
+      payout: (payout - askPrice) / askPrice,
+      askPrice,
+      payoutAmount: payout,
+      spot: Number.isFinite(asNumber(proposal.spot, NaN)) ? asNumber(proposal.spot, 0) : null,
+      longcode: typeof proposal.longcode === "string" ? proposal.longcode : "",
+    };
+  } catch {
+    return null;
+  } finally {
+    socket.close();
+  }
+}
+
 export async function fetchDerivContract(
   token: string,
   accountId: string,
