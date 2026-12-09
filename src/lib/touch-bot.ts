@@ -62,6 +62,18 @@ export type TouchPlan = {
   /** Volatility multiple needed to reach break-even. */
   requiredVolMultiple: number | null;
   payoutRate: number;
+  /**
+   * Known direction of the model's error, so a reader does not have to take the
+   * clearance at face value.
+   *
+   * The reflection principle assumes continuous monitoring of a constant-σ walk.
+   * Real ticks are sampled every 2s, so a barrier can be breached between two
+   * ticks and never observed — meaning the true touch probability is LOWER than
+   * the model says. For Touch the model is therefore optimistic; for No Touch it
+   * is conservative. This bias is systematic, not noise, and it is the main
+   * reason a positive clearance should be treated as a hypothesis.
+   */
+  modelBias: "optimistic" | "conservative";
 };
 
 export type TouchDecision =
@@ -184,6 +196,7 @@ export function chooseTouchTrade(input: {
       expectedValue,
       requiredVolMultiple: requiredVolatilityMultiple(quote.side, distanceRatio, vol.perSecond, horizonSeconds, breakEven),
       payoutRate: quote.payoutRate,
+      modelBias: quote.side === "touch" ? "optimistic" : "conservative",
     });
   }
 
@@ -232,7 +245,9 @@ export function chooseTouchTrade(input: {
       `${best.side === "touch" ? "Touch" : "No Touch"} at ${best.distancePct.toFixed(3)}% from spot ` +
       `(${best.barrier}) models ${(best.modelledProbability * 100).toFixed(1)}% against a ` +
       `${(best.breakEven * 100).toFixed(1)}% break-even: +${(best.clearance * 100).toFixed(1)} points clearance, ` +
-      `EV ${(best.expectedValue * 100).toFixed(2)}% per trade.`,
+      `EV ${(best.expectedValue * 100).toFixed(2)}% per trade. ` +
+      `Treat the clearance as a hypothesis, not a result: the model is ${best.modelBias} on this side ` +
+      `because it assumes continuous monitoring and real ticks are sampled.`,
   };
 }
 

@@ -16,7 +16,7 @@ import { useCallback, useEffect, useState } from "react";
  */
 
 type Decision =
-  | { action: "trade"; reason: string; plan: { side: string; barrier: number; distancePct: number; modelledProbability: number; breakEven: number; clearance: number; expectedValue: number; payoutRate: number } }
+  | { action: "trade"; reason: string; plan: { side: string; barrier: number; distancePct: number; modelledProbability: number; breakEven: number; clearance: number; expectedValue: number; payoutRate: number; modelBias?: string } }
   | { action: "skip"; reason: string };
 
 type Cycle = {
@@ -217,6 +217,17 @@ export function TouchBot() {
             </strong>{" "}
             {cycle.decision.reason}
           </div>
+
+          {tradeable && cycle.decision.action === "trade" && cycle.decision.plan.modelBias === "optimistic" && (
+            <p className="mt-2 rounded-xl border border-amber-400/25 bg-amber-400/[0.06] p-3 text-[11px] leading-relaxed text-amber-200">
+              <strong className="font-semibold">Known bias: this clearance is inflated.</strong> A Touch model
+              assumes the barrier is monitored continuously, but Deriv samples ticks every couple of seconds, so a
+              breach between two ticks can go unobserved and the true touch probability is{" "}
+              <em>lower</em> than shown. Part of the {((cycle.decision.plan.clearance ?? 0) * 100).toFixed(1)} points
+              above break-even is that error, not edge. This is why the bot needs settled results before it can be
+              believed — run it, log the outcomes, and check the ledger.
+            </p>
+          )}
 
           {tradeable && cycle.decision.action === "trade" && (
             <div className="mt-3 overflow-x-auto">
