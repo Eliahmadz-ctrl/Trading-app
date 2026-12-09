@@ -19,18 +19,18 @@ type AnyServer = { on: (e: string, f: (...a: unknown[]) => void) => void; close:
 const { WebSocketServer } = wsPkg as unknown as { WebSocketServer: new (o: unknown) => AnyServer };
 
 const SPOT = 500;   // nominal; the real spot is the last tick
-const LAST = Number(500 * Math.exp(0.0002508 * Math.sin(299 * 1.7)).toFixed(5));
+const LAST = Number((500 * Math.exp(0.0002508 * Math.sin(299 * 1.7))).toFixed(5));
 // A deterministic tick series with a known per-tick volatility.
 const TICKS = Array.from({ length: 300 }, (_, i) => ({
   epoch: 1000 + i * 2,
   quote: SPOT * Math.exp(0.0002508 * Math.sin(i * 1.7)),
 }));
-const VOL_PER_SECOND = (() => {
+const VOL_PER_SECOND: number = (() => {
   const rets: number[] = [];
   for (let i = 1; i < TICKS.length; i++) rets.push(Math.log(TICKS[i].quote / TICKS[i - 1].quote));
   const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
   const varr = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / (rets.length - 1);
-  return Math.sqrt(varr) / Math.sqrt(2);
+  return Number(Math.sqrt(varr) / Math.sqrt(2));
 })();
 
 function normalCdf(x: number): number {
