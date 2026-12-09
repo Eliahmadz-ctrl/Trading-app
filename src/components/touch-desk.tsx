@@ -103,12 +103,14 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
     payoutRate: 0.2,
   });
 
-  const refresh = useCallback(async (measure = false, allowTick = true) => {
+  const refresh = useCallback(async (measure = false) => {
     try {
-      // `tick=0` on the frequent poll. The first read of a page visit advances
-      // the engine if it is due; the 8-second poll must not, or a single visit
-      // would keep resetting the staleness guard's own clock. The `.get("tick")
-      // !== "0"` check in the route is what this relies on.
+      // Every read may advance the engine, including the 8-second poll. On a
+      // serverless host there is nothing else to drive it: Vercel's Hobby plan
+      // allows a cron only once a day, which is useless for a 2-minute contract,
+      // so while the desk is open the desk is the scheduler. The server-side
+      // staleness check is what makes this safe — it runs a cycle only when the
+      // last one is more than 25s old, so polling faster cannot compound.
       const params = new URLSearchParams();
       if (measure) {
         params.set("measure", "1");
@@ -116,7 +118,6 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
         params.set("minutes", String(config.durationMinutes));
         params.set("stake", String(config.stake));
       }
-      if (!allowTick) params.set("tick", "0");
       const query = params.toString() ? `?${params.toString()}` : "";
       const response = await fetch(`/api/touch/engine${query}`, { cache: "no-store" });
       const json = (await response.json()) as {
@@ -137,7 +138,7 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
   // First paint measures immediately so the verdict is populated without a click.
   useEffect(() => {
     const kickoff = setTimeout(() => void refresh(true), 0);
-    const timer = setInterval(() => void refresh(false, false), 8_000);
+    const timer = setInterval(() => void refresh(false), 8_000);
     return () => {
       clearTimeout(kickoff);
       clearInterval(timer);
@@ -635,9 +636,8 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
                 process is gone, and only the timestamp tells the truth. */}
             {running && staleCycle && (
               <p className="mt-2 rounded-lg bg-amber-300/8 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-200">
-                The engine has not run a cycle for {staleCycle}. A running engine normally cycles every 20 seconds.
-                {engineMode !== "paper" && " While it is stalled, no order can be placed."} It advances on the next
-                page load, or from the scheduled tick if one is configured.
+                The engine has not run a cycle for {staleCycle}. It advances while this page is open — a running
+                engine normally cycles every 20 seconds and this one has stopped.{engineMode !== "paper" ? " While it is stalled, no order can be placed." : ""}
               </p>
             )}
 
@@ -652,6 +652,11 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
             {/* Funded-mode preflight. The engine card explains why the *gate*
                 refused; this explains why the *account* cannot trade, which is a
                 different question and the one that looks like nothing happening. */}
+            <p className="mt-2 text-[10px] leading-relaxed text-slate-600">
+              This desk drives the engine: cycles run while the page is open and stop when it is closed. Vercel&apos;s
+              Hobby plan permits a cron only once per day, so there is no background scheduler on this deployment.
+            </p>
+
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <button
                 type="button"

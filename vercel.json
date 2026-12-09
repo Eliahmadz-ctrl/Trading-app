@@ -3,11 +3,5 @@
   "framework": "nextjs",
   "buildCommand": "npm run build",
   "installCommand": "npm install",
-  "outputDirectory": ".next",
-  "crons": [
-    {
-      "path": "/api/touch/tick",
-      "schedule": "* * * * *"
-    }
-  ]
+  "outputDirectory": ".next"
 }

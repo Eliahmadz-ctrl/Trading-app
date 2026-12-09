@@ -389,22 +389,29 @@ const tickRoute = readFileSync(new URL("../src/app/api/touch/tick/route.ts", imp
 ok("a cron endpoint exists", /tickTouchIfDue/.test(tickRoute));
 ok("the cron endpoint is secret-guarded", /CRON_SECRET/.test(tickRoute));
 
+// No cron is configured, and that is deliberate. Vercel's Hobby plan rejects any
+// expression more frequent than daily ("would run more than once per day"), which
+// for a 2-minute contract is the same as not scheduling it. Adding one back would
+// break the deploy, so this assertion protects the deployment itself.
 const vercel = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8")) as {
   crons?: Array<{ path: string; schedule: string }>;
 };
-const cron = (vercel.crons ?? []).find((entry) => entry.path === "/api/touch/tick");
-ok("a schedule is configured for it", cron !== undefined);
-ok("the schedule is at most one minute", cron ? cron.schedule === "* * * * *" : false);
+check("no sub-daily cron is configured", vercel.crons ?? [], []);
 
-// The desk poll must be able to opt out of ticking, or one page visit triggers
-// two cycles a second apart.
 const engineRoute = readFileSync(new URL("../src/app/api/touch/engine/route.ts", import.meta.url), "utf8");
 ok("the desk read advances the engine", /tickTouchIfDue\(\)/.test(engineRoute));
-ok("the poll can opt out", /searchParams\.get\("tick"\) !== "0"/.test(engineRoute));
+
+// The desk's poll must actually drive the engine, not opt out of it: with no
+// scheduler, opting out is what makes the engine stop.
+const watch = readFileSync(new URL("../src/components/touch-desk.tsx", import.meta.url), "utf8");
+ok("the poll does not opt out of ticking", !/tick", "0"/.test(watch));
+ok(
+  "the desk says it is the driver",
+  /cycles run while the page is open/.test(watch),
+);
 
 // And the desk has to show the staleness it is now able to detect.
-const deskSource = readFileSync(new URL("../src/components/touch-desk.tsx", import.meta.url), "utf8");
-ok("the desk warns about a stalled engine", /has not run a cycle for/.test(deskSource));
+ok("the desk warns about a stalled engine", /has not run a cycle for/.test(watch));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);
