@@ -352,6 +352,50 @@ export async function placeDerivTrade(input: {
   }
 }
 
+/**
+ * What barriers does Deriv actually accept for a given contract?
+ *
+ * Touch/No Touch barriers are not free-form: Deriv constrains them to a set of
+ * discrete levels relative to spot, and the set differs by symbol and duration.
+ * Guessing them wastes requests and produces misleading "not offered" answers, so
+ * ask the venue instead of assuming.
+ *
+ * `contracts_for` is the authoritative answer and it is free.
+ */
+export async function fetchContractsFor(input: {
+  symbol: string;
+  contractType?: string;
+  currency?: string;
+}): Promise<{ barrier: string | null; barriers: string[]; longcode: string; durationMax: string | null }[]> {
+  const socket = await DerivSocket.publicGateway();
+  try {
+    const payload: AnyMessage = {
+      contracts_for: input.symbol,
+      currency: input.currency ?? "USD",
+      product_type: "basic",
+    };
+    if (input.contractType) payload.contract_type = [input.contractType];
+    const response = await socket.request(payload);
+    const available = (pick(response, "contracts_for", "available") as unknown[]) ?? [];
+    const out: { barrier: string | null; barriers: string[]; longcode: string; durationMax: string | null }[] = [];
+    for (const entry of available) {
+      const row = entry as AnyMessage;
+      const barriers = Array.isArray(row.barriers)
+        ? (row.barriers as unknown[]).map((b) => asString(b, "")).filter((b) => b.length > 0)
+        : [];
+      out.push({
+        barrier: asString(row.barrier, "") || null,
+        barriers,
+        longcode: asString(row.longcode, ""),
+        durationMax: asString(row.max_contract_duration, "") || null,
+      });
+    }
+    return out;
+  } finally {
+    socket.close();
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Proposals — what Deriv actually quotes                              */
 /* ------------------------------------------------------------------ */

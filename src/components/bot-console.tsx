@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ExpectancyLedger } from "@/components/expectancy-ledger";
 import { ContractCatalogue } from "@/components/contract-catalogue";
+import { TouchAnalyser } from "@/components/touch-analyser";
 import { useLiveSymbol } from "@/lib/deriv-stream";
 import type { Analysis, Tick } from "@/lib/analysis";
 import { MARKETS } from "@/lib/analysis";
@@ -1091,6 +1092,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
           opposite reading: that a win rate alone means something. */}
       <ExpectancyLedger buckets={state.ledger ?? []} />
           <ContractCatalogue />
+          <TouchAnalyser />
     </div>
   );
 }

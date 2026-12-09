@@ -155,6 +155,7 @@ re-buying.
 | `POST /api/bot` | `start`, `stop`, `reset`, `config`, `cycle`, `connect`, `disconnect`, `select_account`, `arm_live` |
 | `GET /api/ledger` | Expectancy ledger: per-bucket win rate, Wilson interval, break-even, verdict |
 | `GET /api/contracts?symbol=R_100&stake=1` | Every Deriv option contract with its true win probability, a live quoted payout, and measured EV |
+| `GET /api/touch?symbol=R_100&horizon=300` | Touch/No Touch analysis: measured volatility, modelled touch probabilities, break-even barrier distance |
 | `GET /api/health` | DB liveness + schema readiness |
 | `GET /api/cron` | Serverless heartbeat — advances one engine cycle (protect with `CRON_SECRET`) |
 
@@ -202,6 +203,47 @@ does) and prices payouts as `stake / p x (1 - margin)`. That makes the claim
 falsifiable: at a constant 8% margin, *every* contract — the 90% winner and the 10%
 winner alike — must come out at exactly −8% EV. If a future change makes a "high
 win rate" contract look attractive, that test fails.
+
+## Touch / No Touch
+
+Touch and No Touch settle on whether price **reaches** a level, not where it ends
+up. That makes them a first-passage problem in volatility, not a direction call:
+a directional model changes where price finishes, but not how far it wanders on
+the way.
+
+`src/lib/touch.ts` measures per-tick volatility from real ticks and inverts the
+reflection principle for a driftless walk:
+
+```
+P(touch) = 2 * (1 - Phi(d / (sigma * sqrt(T))))
+```
+
+`GET /api/touch` reports measured volatility, the touch/no-touch probability
+ladder, and — the part that decides a trade — the barrier distance at which each
+side breaks even. Measured on real R_100 ticks at $501 and a 92% payout:
+
+| Barrier distance | Touch wins | No Touch wins |
+| --- | --- | --- |
+| 0.02% ($0.10) | 94.7% | 5.3% |
+| 0.10% ($0.50) | 73.9% | 26.1% |
+| 0.20% ($1.00) | 50.6% | 49.4% |
+| 0.50% ($2.51) | 9.6% | 90.4% |
+
+At a 95% payout the break-even win rate is 51.28%, which the model reaches at a
+barrier **0.197%** away for Touch and **0.209%** for No Touch. Inside that
+distance Touch has positive expectancy *against the model*; outside it, No Touch
+does. Note what that is not: it is not a forecast. Deriv prices these contracts
+from its own volatility estimate, so a persistent gap against the model means the
+model is wrong, and a transient one means the quote moved.
+
+The model assumes continuous monitoring and constant volatility. Real ticks are
+discrete, which makes the touch figure slightly optimistic for a buyer — the
+conservative direction, and stated rather than buried.
+
+`npx tsx scripts/verify-touch.ts` runs 26 assertions against a captured run of 129
+real R_100 ticks, including that the probability ladder is monotone, that
+touch + no-touch is exactly 1, and that the computed break-even distance
+round-trips back to break-even.
 
 ## The live feed (Deriv Options API v1)
 
