@@ -91,6 +91,10 @@ export async function GET(request: Request) {
   const probeRatio = 0.001; // 0.1% away
   const probeBarrier = Number((spot * (1 + probeRatio)).toFixed(5));
 
+  // Deriv durations for these contracts are minute-based; 5 minutes is the
+  // smallest common horizon and matches the ladder's default.
+  const probeMinutes = Math.max(1, Math.round(horizon / 60));
+
   let quotes: Array<{
     mode: "touch" | "notouch";
     contractType: string;
@@ -104,7 +108,7 @@ export async function GET(request: Request) {
     error: string | null;
   }> = [];
 
-  if (ladderError === null && ladder.length >= 0) {
+  {
     for (const [mode, contractType] of [["touch", "ONETOUCH"], ["notouch", "NOTOUCH"]] as const) {
       const modelled = mode === "touch"
         ? touchProbability(probeRatio, vol.perSecond, horizon)
@@ -117,7 +121,7 @@ export async function GET(request: Request) {
           symbol,
           contractType,
           stake,
-          duration: Math.max(1, Math.round(horizon / 60)),
+          duration: probeMinutes,
           durationUnit: "m",
           barrier: probeBarrier,
         });
@@ -187,6 +191,8 @@ export async function GET(request: Request) {
     availableContracts: ladder.slice(0, 20),
     probeBarrier,
     probeDistancePct: probeRatio * 100,
+    probeMinutes,
+    ladderError,
     quotes,
     breakEvenBarrier,
     directionNote:
