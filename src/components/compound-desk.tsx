@@ -214,6 +214,20 @@ export function CompoundDesk({
     (startMode === "demo" ? activeAccount.accountType === "demo" : activeAccount.accountType !== "demo");
   const exhausted = state.failedAttempts >= config.maxFailedAttempts;
 
+  /**
+   * The account/mode clash, stated once where it is actionable.
+   *
+   * The engine refuses to trade a DEMO ladder on a real account — correctly. But
+   * the desk showed the reason only inside a preflight result, so the visible
+   * symptom was a disabled start button with no explanation on the panel itself.
+   */
+  const accountMismatch =
+    activeAccount && activeAccount.status === "connected" && !accountReady
+      ? startMode === "demo"
+        ? `${activeAccount.loginId} is a real-money account. Pick the demo account above, or switch the mode to Live.`
+        : `${activeAccount.loginId} is a demo account. Pick the real account above, or switch the mode to Demo.`
+      : null;
+
   const cooldownLeft = useMemo(() => {
     if (!state.lastTradeAt || config.cooldownSeconds <= 0) return 0;
     const elapsed = now - new Date(state.lastTradeAt).getTime();
@@ -465,6 +479,29 @@ export function CompoundDesk({
                 {activeAccount.label} · ${(activeAccount.balance ?? 0).toFixed(2)} · {activeAccount.accountType}
               </p>
             )}
+            {desk.accounts.length > 1 && (
+              <label className="mt-2 block">
+                <span className="field-label">Ladder account</span>
+                <select
+                  className="field !py-1.5 text-[12px]"
+                  value={desk.activeAccountId ?? ""}
+                  disabled={running || busy !== null}
+                  onChange={(event) =>
+                    void call("config", { activeAccountId: Number(event.target.value) })
+                  }
+                >
+                  {desk.accounts.map((account) => (
+                    <option key={account.id} value={account.id}>
+                      {account.loginId} · {account.accountType} · {(account.balance ?? 0).toFixed(2)} {account.currency}
+                    </option>
+                  ))}
+                </select>
+                <span className="mt-1 block text-[9.5px] text-slate-600">
+                  The ladder uses this account only. Mode still has to match its type — a DEMO ladder cannot spend a
+                  real account.
+                </span>
+              </label>
+            )}
             {shownMode !== "paper" && (
               <button
                 type="button"
@@ -474,6 +511,11 @@ export function CompoundDesk({
               >
                 {busy === "preflight" ? "Checking…" : `Check ${shownMode} connection`}
               </button>
+            )}
+            {accountMismatch && (
+              <p className="mt-2 rounded-lg bg-amber-300/8 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-200">
+                {accountMismatch}
+              </p>
             )}
             {preflightError && (
               <p className="mt-2 rounded-lg bg-fall/8 px-2 py-1.5 text-[10.5px] text-rose-200">{preflightError}</p>

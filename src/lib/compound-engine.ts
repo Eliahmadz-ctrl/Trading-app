@@ -755,8 +755,17 @@ export type CompoundDesk = {
 export async function getCompoundDeskState(): Promise<CompoundDesk> {
   const { config, state } = await ensureCompoundRows();
   const accountRows = await db.select().from(accounts).orderBy(desc(accounts.id));
+  // Fall back to an account matching the ladder's own mode, not merely the newest
+  // one. `accountRows` is ordered by id DESC, so adding a real account made it the
+  // implicit target of a DEMO ladder — connecting live money silently re-pointed a
+  // demo run at a funded account, and the only symptom was a blocked preflight.
+  const wantedType = state.engineMode === "demo" ? "demo" : state.engineMode === "live" ? "real" : null;
   const activeAccountId =
-    config.activeAccountId ?? accountRows.find((row) => row.status === "connected")?.id ?? null;
+    config.activeAccountId ??
+    accountRows.find((row) => row.status === "connected" && (!wantedType || row.accountType === wantedType))
+      ?.id ??
+    accountRows.find((row) => row.status === "connected")?.id ??
+    null;
 
   const lastRate =
     (state.lastDecision as { payoutRate?: number } | null)?.payoutRate ?? null;
