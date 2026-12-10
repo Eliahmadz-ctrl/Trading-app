@@ -142,6 +142,20 @@ export function CompoundDesk({
     [],
   );
 
+  /**
+   * Save one or more settings.
+   *
+   * Every control funnels through here so the request shape cannot drift: the
+   * account picker and the arming switch used to post their field at the top
+   * level while the settings form posted a nested `config`, and the route only
+   * read the nested one. Those controls reported "saved" and changed nothing —
+   * including live arming, which is the interlock in front of real money.
+   */
+  const saveConfig = useCallback(
+    (patch: Record<string, unknown>) => call("config", { config: patch }),
+    [call],
+  );
+
   const refresh = useCallback(async () => {
     try {
       const res = await fetch("/api/touch/compound?tick=0", { cache: "no-store" });
@@ -557,7 +571,7 @@ export function CompoundDesk({
                   value={desk.activeAccountId ?? ""}
                   disabled={running || busy !== null}
                   onChange={(event) =>
-                    void call("config", { activeAccountId: Number(event.target.value) })
+                    void saveConfig({ activeAccountId: Number(event.target.value) })
                   }
                 >
                   {desk.accounts.map((account) => (
@@ -604,7 +618,7 @@ export function CompoundDesk({
                       : "Connect an account on the terminal first"
                 }
                 checked={config.liveArmed}
-                onChange={(next) => void call("config", { liveArmed: next })}
+                onChange={(next) => void saveConfig({ liveArmed: next })}
               />
             </div>
             {preflight && preflight.accountId === desk.activeAccountId && preflight.mode === shownMode && (
@@ -681,7 +695,7 @@ export function CompoundDesk({
                       : "Stops the whole session when the target is hit"
                 }
                 checked={config.takeProfitRepeats}
-                onChange={(next) => void call("config", { takeProfitRepeats: next })}
+                onChange={(next) => void saveConfig({ takeProfitRepeats: next })}
               />
               <ToggleRow
                 label={config.hundredPercentPayout ? "100% per trade — ON" : "100% per trade"}
@@ -691,7 +705,7 @@ export function CompoundDesk({
                     : "Compound at whatever payout Deriv quotes (usually +20%)"
                 }
                 checked={config.hundredPercentPayout}
-                onChange={(next) => void call("config", { hundredPercentPayout: next })}
+                onChange={(next) => void saveConfig({ hundredPercentPayout: next })}
               />
               <ToggleRow
                 label="Auto-execution"

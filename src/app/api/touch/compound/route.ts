@@ -99,7 +99,26 @@ export async function POST(request: Request) {
         return NextResponse.json({ ok: true, desk: await getCompoundDeskState() });
       }
       case "config": {
-        const patch = (body.config ?? {}) as Record<string, unknown>;
+        // Two call shapes arrive here, and for a long time only one of them
+        // worked. The settings form sends `{ config: { ... } }`; every individual
+        // control — the account picker, live arming, and the payout switches —
+        // sends the field at the TOP level, `{ liveArmed: true }`. Reading only
+        // `body.config` meant those requests arrived as an empty patch: the route
+        // answered ok, the desk showed "saved", and nothing changed. A toggle that
+        // reports success and does nothing is worse than one that errors.
+        //
+        // Accept both rather than fixing one caller: they are both reasonable, and
+        // the desk should not be the place where this contract is enforced.
+        const topLevel = Object.fromEntries(
+          Object.entries(body).filter(([key]) => key !== "action" && key !== "config"),
+        );
+        const patch = {
+          ...topLevel,
+          ...((body.config ?? {}) as Record<string, unknown>),
+        } as Record<string, unknown>;
+        if (Object.keys(patch).length === 0) {
+          return NextResponse.json({ ok: false, error: "Nothing to change in that request." }, { status: 400 });
+        }
         // Arming is a real-money interlock, so it is checked here rather than
         // trusted from the client. Every other knob is a number or a string that
         // the engine clamps; this one decides whether a funded order may exist at

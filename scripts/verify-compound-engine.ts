@@ -499,6 +499,49 @@ async function main() {
     }).where(eq(compoundRuntime.id, 1));
   }
 
+  /* --- 17. Every switch is actually persisted ---------------------------- */
+
+  /* A control that answers "saved" and changes nothing is the worst kind of bug
+   * in this panel: the operator sees a confirmation, the setting is not in force,
+   * and nothing anywhere says so. Live arming was in that state — it is the
+   * interlock in front of real money. */
+  {
+    await db.update(compoundConfig).set({
+      takeProfitRepeats: false,
+      hundredPercentPayout: false,
+      liveArmed: false,
+      takeProfit: 0,
+    }).where(eq(compoundConfig.id, 1));
+
+    await updateCompoundConfig({ takeProfitRepeats: true });
+    check("take-profit-repeats persists", (await ensureCompoundRows()).config.takeProfitRepeats, true);
+    await updateCompoundConfig({ takeProfitRepeats: false });
+    check("and can be turned back off", (await ensureCompoundRows()).config.takeProfitRepeats, false);
+
+    await updateCompoundConfig({ hundredPercentPayout: true });
+    check("the 100% switch persists", (await ensureCompoundRows()).config.hundredPercentPayout, true);
+    await updateCompoundConfig({ hundredPercentPayout: false });
+    check("and can be turned back off", (await ensureCompoundRows()).config.hundredPercentPayout, false);
+
+    await updateCompoundConfig({ liveArmed: true });
+    check("live arming persists — it used to report success and do nothing", (await ensureCompoundRows()).config.liveArmed, true);
+    await updateCompoundConfig({ liveArmed: false });
+    check("and can be disarmed", (await ensureCompoundRows()).config.liveArmed, false);
+
+    /* Two settings in one request, which is what a packed patch looks like. */
+    await updateCompoundConfig({ takeProfit: 5, takeProfitRepeats: true });
+    const both = (await ensureCompoundRows()).config;
+    check("a multi-field patch applies every field", [both.takeProfit, both.takeProfitRepeats], [5, true]);
+
+    /* And an empty patch must not quietly clear anything. */
+    const before = (await ensureCompoundRows()).config;
+    await updateCompoundConfig({});
+    const after = (await ensureCompoundRows()).config;
+    check("an empty patch changes nothing", [after.takeProfit, after.takeProfitRepeats], [before.takeProfit, before.takeProfitRepeats]);
+
+    await db.update(compoundConfig).set({ takeProfit: 0, takeProfitRepeats: false }).where(eq(compoundConfig.id, 1));
+  }
+
   await wipe();
   await db.delete(trades).where(eq(trades.strategy, COMPOUND_STRATEGY)).execute?.();
   await db.delete(accounts).where(eq(accounts.loginId, "__test_never__"));
