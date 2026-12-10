@@ -7,7 +7,9 @@
 // that brutal hurdle, not under a flattering 92%.
 import {
   chooseTouchTrade,
+  DEFAULT_TOUCH_BOT,
   DRIFT_WARNING_SECONDS,
+  noCandidateReason,
   probeBarriers,
   roundToSymbol,
   secondsOfDrift,
@@ -165,7 +167,7 @@ if (sizedLarge.action === "trade") {
 // The user's rule: among barriers that clear break-even, buy the nearest. The
 // point of these cases is that it must NOT become "buy any close barrier" — a
 // nearer rung that does not clear still loses.
-import { chooseQuoteLadder, DEFAULT_TOUCH_BOT } from "../src/lib/touch-bot";
+import { chooseQuoteLadder } from "../src/lib/touch-bot";
 
 check("nearest is the default policy", DEFAULT_TOUCH_BOT.barrierPolicy, "nearest");
 
@@ -293,6 +295,109 @@ check("a barrier that survives the round trip is not warned about", (secondsOfDr
 check("a barrier consumed by the handshake is warned about", (secondsOfDrift(0.02, 0.0134) as number) < DRIFT_WARNING_SECONDS, true);
 check("no volatility means no claim", secondsOfDrift(0.02, 0), null);
 check("no distance means no claim", secondsOfDrift(0, 0.0134), null);
+
+// ---------------------------------------------------------------------------
+// A refusal has to name the filter that caused it.
+//
+// Production gave this reason for a cycle blocked by the payout demand:
+//
+//   "No quoted barrier was both inside the allowed distance band and above the
+//    50% win-probability floor..."
+//
+// Neither was true. Every quote was inside the band and above the floor; they
+// were dropped because none paid the required +186%. A confident, specific,
+// wrong answer sends you looking in exactly the wrong place.
+// ---------------------------------------------------------------------------
+const cfgBase = { ...DEFAULT_TOUCH_BOT };
+
+check(
+  "a payout refusal says payout, not distance",
+  /payout/i.test(
+    noCandidateReason(
+      8,
+      { side: 0, invalid: 0, distance: 0, payout: 8, probability: 0 },
+      [0.2, 0.21],
+      { ...cfgBase, minPayoutRate: 1.86 },
+    ),
+  ),
+  true,
+);
+check(
+  "and it names the rate it wanted",
+  /\+186%/.test(
+    noCandidateReason(
+      8,
+      { side: 0, invalid: 0, distance: 0, payout: 8, probability: 0 },
+      [0.2],
+      { ...cfgBase, minPayoutRate: 1.86 },
+    ),
+  ),
+  true,
+);
+check(
+  "and the best payout actually offered",
+  /\+21%/.test(
+    noCandidateReason(
+      8,
+      { side: 0, invalid: 0, distance: 0, payout: 8, probability: 0 },
+      [0.2, 0.21],
+      { ...cfgBase, minPayoutRate: 1.86 },
+    ),
+  ),
+  true,
+);
+check(
+  "it does not blame the distance band",
+  /distance band/i.test(
+    noCandidateReason(
+      8,
+      { side: 0, invalid: 0, distance: 0, payout: 8, probability: 0 },
+      [0.2],
+      { ...cfgBase, minPayoutRate: 1.86 },
+    ),
+  ),
+  false,
+);
+
+check(
+  "a distance refusal says distance",
+  /distance band/i.test(
+    noCandidateReason(8, { side: 0, invalid: 0, distance: 8, payout: 0, probability: 0 }, [0.2], cfgBase),
+  ),
+  true,
+);
+check(
+  "a probability refusal says probability",
+  /win-probability floor/i.test(
+    noCandidateReason(8, { side: 0, invalid: 0, distance: 0, payout: 0, probability: 8 }, [0.2], cfgBase),
+  ),
+  true,
+);
+check(
+  "no quotes at all is reported as no quotes",
+  /quoted nothing/i.test(noCandidateReason(0, { side: 0, invalid: 0, distance: 0, payout: 0, probability: 0 }, [], cfgBase)),
+  true,
+);
+
+// The real R_75 shape that produced the wrong message: 8 Touch rungs quoted at
+// +20%, and a $0.35 principal demanding +186% for entry 2.
+const r75Skip = chooseTouchTrade({
+  spot: 42552.5396,
+  vol,
+  horizonSeconds: 120,
+  quotes: [42561.05, 42565.08, 42569.12, 42573.82, 42595.09, 42637.64, 42680.2, 42765.3].map((barrier) => ({
+    side: "touch" as const,
+    barrier,
+    payoutRate: 0.2,
+  })),
+  config: { minPayoutRate: 1.86, minClearance: 0.015 },
+});
+check("the real R_75 setup is refused", r75Skip.action, "skip");
+check(
+  "and refused for the payout, which is the true cause",
+  r75Skip.action === "skip" ? /payout/i.test(r75Skip.reason) : false,
+  true,
+);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 console.log(`\nAt the dtrader quote ($1 -> $1.20, 2 min, 83.3% break-even):`);

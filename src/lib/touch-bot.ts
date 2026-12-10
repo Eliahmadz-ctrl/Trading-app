@@ -223,14 +223,39 @@ export function chooseTouchTrade(input: {
   type Candidate = Omit<TouchPlan, "rungs" | "qualifying" | "policy" | "nearestQuoted">;
   const candidates: Candidate[] = [];
 
+  /*
+   * Why each quote was dropped, so a refusal can name the filter that did it.
+   *
+   * This used to be a run of bare `continue`s and a single catch-all message
+   * blaming the distance band and the win-probability floor. When a payout demand
+   * was added the message was not updated, so a cycle blocked by the demand told
+   * the operator that no barrier was inside the distance band — a specific,
+   * confident, wrong answer about a completely different filter. A refusal that
+   * misidentifies its own cause is worse than no message: it sends you looking in
+   * the wrong place, which is precisely what happened here.
+   */
+  const dropped = {
+    side: 0,
+    invalid: 0,
+    distance: 0,
+    payout: 0,
+    probability: 0,
+  };
+  /** Payouts seen, so a demand refusal can quote the best one offered. */
+  const seenPayouts: number[] = [];
+
   for (const quote of input.quotes) {
-    if (quote.side === "touch" && !config.allowTouch) continue;
-    if (quote.side === "notouch" && !config.allowNoTouch) continue;
-    if (!(quote.barrier > 0) || !(quote.payoutRate > -1)) continue;
+    if (quote.side === "touch" && !config.allowTouch) { dropped.side += 1; continue; }
+    if (quote.side === "notouch" && !config.allowNoTouch) { dropped.side += 1; continue; }
+    if (!(quote.barrier > 0) || !(quote.payoutRate > -1)) { dropped.invalid += 1; continue; }
+    seenPayouts.push(quote.payoutRate);
 
     const distanceRatio = Math.abs(quote.barrier - spot) / spot;
     const distancePct = distanceRatio * 100;
-    if (distancePct < config.minDistancePct || distancePct > config.maxDistancePct) continue;
+    if (distancePct < config.minDistancePct || distancePct > config.maxDistancePct) {
+      dropped.distance += 1;
+      continue;
+    }
 
     const pTouch = touchProbability(distanceRatio, vol.perSecond, horizonSeconds);
     if (pTouch === null) continue;
@@ -240,9 +265,15 @@ export function chooseTouchTrade(input: {
     // the caller insists on a +100% payout, quotes that pay less are not
     // candidates at all. Without this, the nearest-barrier policy would happily
     // return the +20% rung and report a request it never attempted to satisfy.
-    if (config.minPayoutRate > 0 && quote.payoutRate + 1e-9 < config.minPayoutRate) continue;
+    if (config.minPayoutRate > 0 && quote.payoutRate + 1e-9 < config.minPayoutRate) {
+      dropped.payout += 1;
+      continue;
+    }
 
-    if (modelledProbability < config.minWinProbability) continue;
+    if (modelledProbability < config.minWinProbability) {
+      dropped.probability += 1;
+      continue;
+    }
 
     const breakEven = 1 / (1 + quote.payoutRate);
     const clearance = modelledProbability - breakEven;
@@ -276,14 +307,7 @@ export function chooseTouchTrade(input: {
   }
 
   if (candidates.length === 0) {
-    return {
-      action: "skip",
-      reason:
-        "No quoted barrier was both inside the allowed distance band and above the " +
-        `${(config.minWinProbability * 100).toFixed(0)}% win-probability floor. A barrier closer than ` +
-        `${config.minDistancePct}% is settled by a single tick of noise; beyond ${config.maxDistancePct}% ` +
-        "no probability profile clears break-even; and below the floor the payout is a long shot.",
-    };
+    return { action: "skip", reason: noCandidateReason(input.quotes.length, dropped, seenPayouts, config) };
   }
 
   // Rank by expectancy in money terms, not by clearance in probability points.
@@ -406,6 +430,58 @@ export function probeBarriers(spot: number, decimals: number, distancesPct = [0.
     out.add(roundToSymbol(spot - offset, decimals));
   }
   return [...out].filter((level) => level > 0);
+}
+
+/**
+ * Name the filter that emptied the candidate list.
+ *
+ * Written as a pure function because it is the kind of thing that rots silently:
+ * the reasons below have to be added alongside any future filter, and having them
+ * in one ordered place makes the omission obvious. The specific failure this
+ * replaces — a payout-demand refusal reported as a distance-band refusal — is the
+ * reason the counts are tracked rather than the outcome being described generally.
+ */
+export function noCandidateReason(
+  quoteCount: number,
+  dropped: { side: number; invalid: number; distance: number; payout: number; probability: number },
+  seenPayouts: number[],
+  config: TouchBotConfig,
+): string {
+  if (quoteCount === 0) {
+    return "Deriv quoted nothing at this horizon, so there was no trade to evaluate.";
+  }
+
+  const best = seenPayouts.length > 0 ? Math.max(...seenPayouts) : null;
+
+  if (dropped.payout > 0 && dropped.payout >= dropped.distance && dropped.payout >= dropped.probability) {
+    return (
+      `Every quoted barrier paid less than the required +${(config.minPayoutRate * 100).toFixed(0)}% payout. ` +
+      (best === null
+        ? ""
+        : `The best payout offered was +${(best * 100).toFixed(0)}%. `) +
+      "The payout floor is either the ladder's 100%-per-trade switch or the sub-$1.00 rule that requires " +
+      "entry 1 to leave enough for entry 2. Neither will be relaxed automatically: a rung is refused rather " +
+      "than filled at a rate the ladder was not planning on."
+    );
+  }
+
+  if (dropped.probability > 0 && dropped.probability >= dropped.distance) {
+    return (
+      `Every quoted barrier modelled below the ${(config.minWinProbability * 100).toFixed(0)}% ` +
+      "win-probability floor. On a doubled payout the break-even is 50%, so clearing it needs a genuinely " +
+      "favourable distance rather than merely a near one."
+    );
+  }
+
+  if (dropped.distance > 0) {
+    return (
+      "No quoted barrier was inside the allowed distance band: a barrier closer than " +
+      `${config.minDistancePct}% is settled by a single tick of noise, and beyond ` +
+      `${config.maxDistancePct}% no probability profile clears break-even.`
+    );
+  }
+
+  return "Nothing qualified — every quote was dropped before it could be compared.";
 }
 
 /**
