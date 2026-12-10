@@ -421,15 +421,38 @@ export const DRIFT_WARNING_SECONDS = 5;
  * What matters is that the probe set spans from a couple of ticks out to well
  * beyond break-even, because the whole decision lives in that range and a probe
  * set that misses it would produce a confident "no trade" for the wrong reason.
+ *
+ * The set must therefore cover the whole distance filter, not part of it. It
+ * used to stop at 0.25%, which on R_100 at 2 minutes is a No Touch crossover of
+ * 0.273% — so No Touch could never be quoted a barrier it was allowed to buy,
+ * and every No Touch cycle refused for reasons that had nothing to do with the
+ * market. Rungs are spread geometrically out to the 2% ceiling the filter
+ * enforces.
  */
-export function probeBarriers(spot: number, decimals: number, distancesPct = [0.01, 0.015, 0.02, 0.03, 0.04, 0.06, 0.1, 0.15, 0.25]): number[] {
-  const out = new Set<number>();
-  for (const pct of distancesPct) {
+export function probeBarriers(
+  spot: number,
+  decimals: number,
+  distancesPct?: number[],
+): number[] {
+  // Geometric, not a hand-written list: the quotable range spans two orders of
+  // magnitude (0.01% to 2%), and a fixed list either crowds the near end or
+  // misses the far one. Density costs nothing — the ladder quotes at most ten of
+  // these levels — so the candidate set can be fine everywhere and let the
+  // window choose where to spend round trips.
+  const distances =
+    distancesPct ??
+    (() => {
+      const out: number[] = [];
+      for (let pct = 0.01; pct <= 2.0001; pct *= 1.15) out.push(Number(pct.toFixed(4)));
+      return out;
+    })();
+  const levels = new Set<number>();
+  for (const pct of distances) {
     const offset = spot * (pct / 100);
-    out.add(roundToSymbol(spot + offset, decimals));
-    out.add(roundToSymbol(spot - offset, decimals));
+    levels.add(roundToSymbol(spot + offset, decimals));
+    levels.add(roundToSymbol(spot - offset, decimals));
   }
-  return [...out].filter((level) => level > 0);
+  return [...levels].filter((level) => level > 0);
 }
 
 /**
@@ -568,22 +591,126 @@ export function chooseQuoteLadder(input: {
     };
   }
 
-  // Keep the short end of whichever side: the nearest rungs are where its
-  // crossover lives, and quoting far rungs it cannot win is wasted round trips.
   const maxRungs = Math.min(10, Math.max(4, input.maxRungs ?? 8));
-  const barriers = all.slice(0, maxRungs).map((rung) => rung.barrier);
+  // The crossover for the side that was chosen: a ceiling for Touch, a floor for
+  // No Touch. It is where the ladder has to sit.
+  const crossoverPct = (side === "touch" ? touchPct : notouchPct) ?? minPct;
+  const band = windowLadder(all, side, crossoverPct, maxRungs);
+  const label = side === "touch" ? "Touch" : "No Touch";
 
   return {
     side,
     sides: [side],
-    barriers,
+    barriers: band.barriers,
     breakEven,
     breakEvenDistancePct: { touch: touchPct ?? 0, notouch: notouchPct ?? 0 },
     reason:
-      `Quoting ${side === "touch" ? "Touch" : "No Touch"} on its nearest ${barriers.length} barriers: at this ` +
-      `break-even, ${side === "touch" ? "Touch needs the barrier inside" : "No Touch needs it beyond"} ` +
-      `${(side === "touch" ? touchPct : notouchPct)?.toFixed(3)}% of spot, which is where the ladder is placed.`,
+      `Quoting ${label} on ${band.rungs} barriers from ${band.nearestPct.toFixed(3)}% to ` +
+      `${band.farthestPct.toFixed(3)}% from spot, around the ${crossoverPct.toFixed(3)}% where ${label} ` +
+      `breaks even at this payout. Deriv's margin pushes the barrier that actually pays that rate ` +
+      "further out than the model's crossover, so the ladder is placed around both.",
   };
+}
+
+/**
+ * Place the ladder around the chosen side's crossover instead of at the tick.
+ *
+ * This is what stopped trades from starting. The rungs were filtered for
+ * distance, ordered nearest-first, and then the first eight were handed to
+ * whichever side the crossover had picked. Ordering by distance and taking a
+ * prefix always means the same band — 0.010–0.030% on R_100 — no matter what
+ * payout was demanded. But payout and distance are inversely related: the near
+ * band is where Deriv pays the LEAST. So a +100% demand moved the crossover out
+ * to 0.133% and the ladder kept quoting 0.010–0.030%, where the best quote was
+ * +20%. The rung was refused for the payout floor, correctly, and the refusal
+ * was true but useless: the bot was asking for a payout it had never quoted a
+ * barrier capable of paying.
+ *
+ * The window is proportional to the crossover, not to the tick, and it brackets
+ * it in both directions because the venue's own crossover is not the model's:
+ * Deriv charges a margin, so the barrier that actually pays a demanded rate sits
+ * somewhat beyond the model's break-even distance. Quoting only up to the model
+ * crossover reproduces the refusal with better manners. Rungs inside the margin
+ * are still subject to the clearance hurdle in `chooseTouchTrade`, so widening
+ * cannot smuggle a bad rung through — it only lets the good one be found.
+ */
+export const LADDER_MARGIN = 1.6;
+
+export function windowLadder(
+  rungs: Array<{ barrier: number; distancePct: number }>,
+  side: TouchSide,
+  crossoverPct: number,
+  maxRungs: number,
+): {
+  barriers: number[];
+  rungs: number;
+  nearestPct: number;
+  farthestPct: number;
+  widerRungs: number;
+} {
+  if (rungs.length === 0) {
+    return { barriers: [], rungs: 0, nearestPct: 0, farthestPct: 0, widerRungs: 0 };
+  }
+
+  const sorted = [...rungs].sort((a, b) => a.distancePct - b.distancePct);
+  const nearest = sorted[0].distancePct;
+  const farthest = sorted[sorted.length - 1].distancePct;
+
+  // Both sides have to be quoted FURTHER OUT than the model's crossover, which is
+  // the non-obvious part of this.
+  //
+  // Deriv charges a margin, so its quoted payout is always a little worse than
+  // the model's fair rate at the same distance. Touch pays more the further out
+  // it is, so the barrier that actually pays the demanded rate sits beyond the
+  // model's crossover. No Touch also pays more the further out it is, for the
+  // opposite reason — a distant barrier is unlikely to be touched — but its
+  // break-even crossover is a FLOOR, so its paying band starts just past it too.
+  // Quoting up to the model crossover and no further reproduces the refusal with
+  // better manners.
+  //
+  // Touch additionally keeps the nearest quotable rung: that is the barrier the
+  // user's rule prefers, and it is the whole point of the ladder being a ladder.
+  const lo = side === "touch" ? nearest : crossoverPct;
+  const hi = side === "touch" ? crossoverPct * LADDER_MARGIN : crossoverPct * LADDER_MARGIN;
+
+  let window = sorted.filter((rung) => rung.distancePct >= lo - 1e-9 && rung.distancePct <= hi + 1e-9);
+  // The proportional window can miss every rung when the crossover lands between
+  // two probe distances. Fall back to the rungs on the qualifying side of it,
+  // then to the closest band available, rather than quoting nothing.
+  if (window.length === 0) {
+    window = sorted.filter((rung) =>
+      side === "touch" ? rung.distancePct <= crossoverPct + 1e-9 : rung.distancePct >= crossoverPct - 1e-9,
+    );
+  }
+  if (window.length === 0) window = sorted;
+
+  const ordered = spreadAcross(window, maxRungs).sort((a, b) => a.distancePct - b.distancePct);
+  return {
+    barriers: ordered.map((rung) => rung.barrier),
+    rungs: ordered.length,
+    nearestPct: ordered[0]?.distancePct ?? 0,
+    farthestPct: ordered[ordered.length - 1]?.distancePct ?? 0,
+    widerRungs: rungs.length - ordered.length,
+  };
+}
+
+/**
+ * Take `maxRungs` from an already distance-ordered list, always keeping the
+ * first and last.
+ *
+ * Evenly spaced rather than contiguous on purpose: a contiguous slice of the
+ * nearest rungs cannot reach a payout demand that is only met further out, and a
+ * contiguous slice at the far end throws away the nearest barrier the rule is
+ * built on. Both ends are the interesting ones; the middle is resolution.
+ */
+export function spreadAcross<T>(rows: T[], maxRungs: number): T[] {
+  if (rows.length <= maxRungs) return rows;
+  if (maxRungs <= 1) return rows.slice(0, 1);
+  const out: T[] = [];
+  for (let i = 0; i < maxRungs; i += 1) {
+    out.push(rows[Math.round((i * (rows.length - 1)) / (maxRungs - 1))]);
+  }
+  return out;
 }
 
 /**

@@ -256,6 +256,67 @@ check("hopeless setup explains itself", /break-even/i.test(hopeless.reason), tru
 const poorButReachable = chooseQuoteLadder({ spot: 500, decimals: 2, vol, horizonSeconds: 120, payoutRate: 0.0001 });
 check("poor payout switches side rather than giving up", poorButReachable.side, "notouch");
 
+// ---- the ladder must sit where the chosen payout can actually be paid ----
+//
+// Production, 2026-12-10T22:27Z, R_100: spot 499.08, perSecond vol 0.00018033,
+// 2-minute contracts. The desk demanded +100% (the switch was on) and refused
+// every rung because the best payout offered was +20%. The payout was not the
+// problem. The LADDER was: it always quoted the nearest eight rungs, and the
+// nearest eight rungs are where Deriv pays the least. These cases pin both
+// halves of the fix — the band tracks the demand, and the probe set reaches the
+// distances the filter already allowed.
+const prodVol = {
+  perTickPct: 0.025502126349876406,
+  perSecond: 0.00018032726476673743,
+  samples: 299,
+  tickSeconds: 2,
+  driftPerTick: 0,
+} as unknown as typeof vol;
+
+const asPct = (barrier: number, spot: number) => (Math.abs(barrier - spot) / spot) * 100;
+const place = (minPayoutRate: number) =>
+  chooseQuoteLadder({ spot: 499.08, decimals: 2, vol: prodVol, horizonSeconds: 120, minPayoutRate });
+const edge = (l: ReturnType<typeof place>) => Math.max(...l.barriers.map((b) => asPct(b, 499.08)));
+
+const p20 = place(0.2);
+const p100 = place(1.0);
+const p186 = place(1.86);
+
+// The bug, stated as a number: the ladder has to move when the demand does.
+check("a +100% demand reaches further out than +20%", edge(p100) > edge(p20), true);
+check("a +186% demand reaches further out still", edge(p186) > edge(p100), true);
+check("the +20% ladder stays near the tick", edge(p20) <= 0.1, true);
+check("the +100% ladder reaches past 0.1%", edge(p100) >= 0.1, true);
+check("the +186% ladder reaches 0.25%", edge(p186) >= 0.25, true);
+
+// ...and it must not abandon the near end, which is the barrier the user's rule
+// prefers. A ladder that only quotes the far end trades the rule away.
+check("every demand keeps a rung inside 0.02%", Math.min(...p186.barriers.map((b) => asPct(b, 499.08))) <= 0.02, true);
+check("the ladder stays within the 10-rung cap", p186.barriers.length <= 10, true);
+
+// The reason has to say where it looked. This is the message the operator read
+// as "the market is refusing", when the ladder had never quoted the band.
+check(
+  "placement reason names the band it quoted",
+  /barriers from .*% to .*% from spot/.test(p186.reason),
+  true,
+);
+
+// The probe set must cover the distance filter. It used to stop at 0.25% while
+// the filter allowed 2%, so on R_100 at 2 minutes No Touch (break-even 0.273%)
+// could never be quoted a barrier it was allowed to buy.
+const probePcts = probeBarriers(499.08, 2).map((b) => asPct(b, 499.08));
+check("probe set is denser than the band that was being quoted", probePcts.length >= 24, true);
+check("probe set spans the filter's upper bound", Math.max(...probePcts) > 1, true);
+// A poor payout pushes the trade to No Touch, and it now lands on real rungs.
+const poor = chooseQuoteLadder({ spot: 499.08, decimals: 2, vol: prodVol, horizonSeconds: 120, payoutRate: 0.0001 });
+check("poor payout switches to no-touch", poor.side, "notouch");
+check(
+  "no-touch rungs sit beyond its own crossover",
+  poor.barriers.every((b) => asPct(b, 499.08) >= poor.breakEvenDistancePct.notouch - 1e-6),
+  true,
+);
+
 // ---------------------------------------------------------------------------
 // Barrier re-anchoring: the fix for "Barrier must be at least ... away from the
 // spot".
