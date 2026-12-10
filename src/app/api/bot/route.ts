@@ -40,6 +40,7 @@ type ActionBody = {
   action?: string;
   token?: string;
   label?: string;
+  kind?: "all" | "demo" | "real";
   accountId?: number;
   mode?: "paper" | "demo" | "live";
   armed?: boolean;
@@ -88,8 +89,17 @@ export async function POST(request: Request) {
       }
       case "connect_oauth": {
         // Primary path: no credential is pasted, the grant is already stored.
-        const account = await connectOAuthAccount(body.label);
-        message = `${account.isVirtual ? "Demo" : "Real"} account ${account.loginId} connected via OAuth`;
+        // `kind` defaults to every account the grant reaches, because one Deriv
+        // login owns a demo and a real account together and linking only the
+        // demo left no route to the funded one.
+        const kind = body.kind === "demo" || body.kind === "real" ? body.kind : "all";
+        const linked = await connectOAuthAccount(body.label, kind);
+        message =
+          linked.length === 1
+            ? `${linked[0].isVirtual ? "Demo" : "Real"} account ${linked[0].loginId} connected via OAuth`
+            : `${linked.length} accounts connected via OAuth: ${linked
+                .map((a) => `${a.loginId} (${a.isVirtual ? "demo" : "real"})`)
+                .join(", ")}`;
         break;
       }
       case "oauth_status": {

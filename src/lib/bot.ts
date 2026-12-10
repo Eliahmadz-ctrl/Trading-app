@@ -980,27 +980,67 @@ async function upsertAccount(input: {
  * because the access token identifies the application. A demo account is
  * preferred; live trading still stays disarmed until the operator arms it.
  */
-export async function connectOAuthAccount(label?: string): Promise<Account> {
+/**
+ * Link OAuth accounts — every one the grant can reach, unless a single kind is
+ * asked for.
+ *
+ * This used to link exactly one account and always preferred demo
+ * (`resolved.demo ?? resolved.real`). One Deriv login owns both a demo and a
+ * real account, so authorising successfully still left the console with a demo
+ * login and no way to reach the real one: `Link account` re-linked the demo
+ * account it already had, and the live interlock stayed locked with "connect a
+ * real account" pointing at a button that provably could not do it.
+ *
+ * The grant already covers both. Linking them both is the honest reading of
+ * "authorise this app".
+ */
+export async function connectOAuthAccount(
+  label?: string,
+  kind: "all" | "demo" | "real" = "all",
+): Promise<Account[]> {
   const resolved = await resolveOAuthAccounts();
-  const chosen = resolved.demo ?? resolved.real;
-  if (!chosen) throw new Error("Deriv returned no Options Trading account for this authorisation.");
+  const targets =
+    kind === "demo"
+      ? resolved.demo
+        ? [resolved.demo]
+        : []
+      : kind === "real"
+        ? resolved.real
+          ? [resolved.real]
+          : []
+        : resolved.available;
+
+  if (targets.length === 0) {
+    throw new Error(
+      kind === "real"
+        ? "This Deriv login has no real Options Trading account. Create one on Deriv, then authorise again."
+        : "Deriv returned no Options Trading account for this authorisation.",
+    );
+  }
+
   const [tokenRow] = await db.select().from(oauthTokens).where(eq(oauthTokens.id, resolved.tokenId)).limit(1);
   await db.update(oauthTokens).set({ lastUsedAt: new Date() }).where(eq(oauthTokens.id, resolved.tokenId));
 
-  return upsertAccount({
-    accountId: chosen.accountId,
-    alias: chosen.alias ?? null,
-    token: resolved.accessToken,
-    isVirtual: chosen.accountType === "demo",
-    currency: chosen.currency,
-    balance: chosen.balance,
-    api: "v1",
-    appId: null,
-    tokenKind: "oauth",
-    tokenExpiresAt: tokenRow?.expiresAt ?? null,
-    label,
-    source: "OAuth 2.0",
-  });
+  const linked: Account[] = [];
+  for (const target of targets) {
+    linked.push(
+      await upsertAccount({
+        accountId: target.accountId,
+        alias: target.alias ?? null,
+        token: resolved.accessToken,
+        isVirtual: target.accountType === "demo",
+        currency: target.currency,
+        balance: target.balance,
+        api: "v1",
+        appId: null,
+        tokenKind: "oauth",
+        tokenExpiresAt: tokenRow?.expiresAt ?? null,
+        label: targets.length > 1 ? `${label ?? ""}`.trim() || undefined : label,
+        source: "OAuth 2.0",
+      }),
+    );
+  }
+  return linked;
 }
 
 /**

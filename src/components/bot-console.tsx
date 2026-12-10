@@ -229,7 +229,12 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
   const latestSignal = state.signals[0] ?? null;
   const analysisForCard = market;
   const hasDemoAccount = state.accounts.some((account) => account.accountType === "demo");
-  const hasLiveAccount = state.accounts.some((account) => account.accountType === "live");
+  // Deriv reports `real`, not `live`, for a funded account — and `demo` for the
+  // virtual one. Comparing to "live" matched nothing ever, so this was false even
+  // with a real account linked: the Arm button stayed disabled, the Live start
+  // mode stayed greyed out, and the page said "Connect a real account" over an
+  // account already connected. Anything that is not demo is live money.
+  const hasLiveAccount = state.accounts.some((account) => account.accountType !== "demo");
   const engineRunning = state.runtime.running;
   const openPositions = useMemo(() => state.trades.filter((trade) => trade.status === "open"), [state.trades]);
   const displaySignal = useMemo(() => {
@@ -909,12 +914,12 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
                 </a>
                 <button
                   type="button"
-                  onClick={() => void call("connect_oauth")}
+                  onClick={() => void call("connect_oauth", { kind: "all" })}
                   disabled={busy !== null || oauth?.status !== "ready"}
                   className="btn btn-ghost !py-1.5 px-3 text-[11.5px]"
-                  title="Attach the account behind the current authorisation"
+                  title="Attach every account this authorisation can reach — demo and real"
                 >
-                  {busy === "connect_oauth" ? "Linking…" : "Link account"}
+                  {busy === "connect_oauth" ? "Linking…" : "Link all accounts"}
                 </button>
                 {oauth?.status !== "missing" && (
                   <button

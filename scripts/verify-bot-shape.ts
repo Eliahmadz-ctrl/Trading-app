@@ -55,5 +55,27 @@ check("touch page no longer renders the console panel", /<TouchBot/.test(page), 
 const console_ = readFileSync(new URL("../src/components/bot-console.tsx", import.meta.url), "utf8");
 check("console no longer embeds the panel", /<TouchBot/.test(console_), false);
 
+/* Linking an OAuth grant must reach the real account, not just the demo one.
+ *
+ * `connectOAuthAccount` linked exactly one account and always preferred demo, so
+ * an operator who authorised successfully still had a demo-only console and a
+ * permanently locked live interlock. One Deriv login owns both accounts, so the
+ * grant is the natural unit — the link action now takes every account it reaches.
+ */
+const bot = readFileSync(new URL("../src/lib/bot.ts", import.meta.url), "utf8");
+check("OAuth linking defaults to every reachable account", /kind: "all" \| "demo" \| "real" = "all"/.test(bot), true);
+// Match the expression, not the comment that explains why it was removed.
+check("OAuth linking no longer prefers demo", /const chosen = resolved\.demo \?\? resolved\.real/.test(bot), false);
+check("OAuth linking iterates the accounts", /for \(const target of targets\)/.test(bot), true);
+check("the route forwards the requested kind", /connectOAuthAccount\(body\.label, kind\)/.test(route), true);
+
+// The interlock is gated on a non-demo account existing. Pin the predicate the
+// console uses, because "Arm" silently doing nothing was the visible symptom.
+check(
+  "console gates the interlock on a non-demo account",
+  /hasLiveAccount/.test(console_) && /accountType !== "demo"/.test(console_),
+  true,
+);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);
