@@ -99,10 +99,11 @@ export function CompoundDesk({
   const running = state.running;
 
   const engineMode = state.engineMode as EngineMode;
-  const [startMode, setStartMode] = useState<EngineMode>(
-    engineMode === "demo" || engineMode === "live" ? engineMode : "paper",
-  );
-  const shownMode: EngineMode = running ? engineMode : startMode;
+  // The chosen mode lives on the server, not in this component. It used to be a
+  // `useState` seeded from the stored value and written only by Start, so picking
+  // Demo was lost on the next poll or refresh and the panel snapped back to the
+  // mode of the last run. Selecting a mode now persists it, and this reads it back.
+  const shownMode: EngineMode = engineMode;
 
   const call = useCallback(
     async (action: string, extra: Record<string, unknown> = {}) => {
@@ -211,7 +212,7 @@ export function CompoundDesk({
   const accountReady =
     activeAccount !== null &&
     activeAccount.status === "connected" &&
-    (startMode === "demo" ? activeAccount.isVirtual : !activeAccount.isVirtual);
+    (engineMode === "demo" ? activeAccount.isVirtual : !activeAccount.isVirtual);
   const exhausted = state.failedAttempts >= config.maxFailedAttempts;
 
   /**
@@ -223,7 +224,7 @@ export function CompoundDesk({
    */
   const accountMismatch =
     activeAccount && activeAccount.status === "connected" && !accountReady
-      ? startMode === "demo"
+      ? engineMode === "demo"
         ? `${activeAccount.loginId} is a real-money account. Pick the demo account above, or switch the mode to Live.`
         : `${activeAccount.loginId} is a demo account. Pick the real account above, or switch the mode to Demo.`
       : null;
@@ -285,18 +286,18 @@ export function CompoundDesk({
           ) : (
             <button
               type="button"
-              onClick={() => void call("start", { mode: startMode })}
-              disabled={busy !== null || exhausted || (startMode !== "paper" && !accountReady)}
+              onClick={() => void call("start", { mode: engineMode })}
+              disabled={busy !== null || exhausted || (engineMode !== "paper" && !accountReady)}
               title={
                 exhausted
                   ? `Attempt budget spent (${state.failedAttempts}/${config.maxFailedAttempts}) — reset first`
-                  : startMode !== "paper" && !accountReady
+                  : engineMode !== "paper" && !accountReady
                     ? "Select a connected account of the right type first"
                     : undefined
               }
               className="btn btn-primary !py-2 text-[12.5px]"
             >
-              ▶ Start {startMode} ladder
+              ▶ Start {engineMode} ladder
             </button>
           )}
         </div>
@@ -461,7 +462,10 @@ export function CompoundDesk({
                   <button
                     key={mode}
                     type="button"
-                    onClick={() => !running && setStartMode(mode)}
+                    onClick={() => {
+                      if (running) return;
+                      void call("mode", { mode });
+                    }}
                     disabled={disabled || busy !== null}
                     className={`rounded-xl border px-2 py-2 text-left transition ${
                       shownMode === mode ? "border-lime/40 bg-lime/10 text-lime" : "border-white/8 bg-white/[0.02] text-slate-400"

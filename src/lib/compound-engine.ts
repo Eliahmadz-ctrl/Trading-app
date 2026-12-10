@@ -597,6 +597,29 @@ export async function startCompoundBot(mode: "paper" | "demo" | "live" = "paper"
   return row;
 }
 
+/**
+ * Persist the ladder's mode selection without starting it.
+ *
+ * Mode used to be persisted only by `startCompoundBot`, so choosing "Demo" in the
+ * desk was local component state: the next poll, refresh or remount re-seeded it
+ * from the stored `engineMode`, which was whatever the last start used. Selecting
+ * Demo therefore appeared to snap back to Live forever, and the only way to change
+ * mode was to start the ladder in the wrong one first.
+ */
+export async function setCompoundMode(mode: "paper" | "demo" | "live"): Promise<CompoundRuntime> {
+  const { state } = await ensureCompoundRows();
+  if (state.running) {
+    // A running ladder's mode is a fact about legs already placed, not a preference.
+    throw new Error("Stop the ladder before changing its mode.");
+  }
+  const [row] = await db
+    .update(compoundRuntime)
+    .set({ engineMode: mode, updatedAt: new Date() })
+    .where(eq(compoundRuntime.id, 1))
+    .returning();
+  return row;
+}
+
 export async function stopCompoundBot(reason = "Stopped from the desk"): Promise<void> {
   await ensureCompoundRows();
   await db

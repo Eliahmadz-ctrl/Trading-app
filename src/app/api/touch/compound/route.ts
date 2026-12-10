@@ -7,6 +7,7 @@ import {
   resetCompoundSession,
   runCompoundCycle,
   startCompoundBot,
+  setCompoundMode,
   stopCompoundBot,
   tickCompoundIfDue,
   updateCompoundConfig,
@@ -60,6 +61,8 @@ export async function GET(request: Request) {
  * POST /api/touch/compound — controls.
  *
  *   start    { mode }   begin the ladder in paper, demo or live
+ *   mode     { mode }   remember the chosen mode without starting (persisted, so
+ *                       a poll or refresh cannot snap it back to the last run)
  *   stop                stop it, keeping the rung it reached
  *   reset               back to rung 1 at the principal, fresh attempt budget
  *   config   { ... }    change the principal, entries, attempt budget or rails
@@ -79,6 +82,12 @@ export async function POST(request: Request) {
       case "start": {
         const mode = body.mode === "demo" || body.mode === "live" ? body.mode : "paper";
         await startCompoundBot(mode);
+        return NextResponse.json({ ok: true, desk: await getCompoundDeskState() });
+      }
+      case "mode": {
+        const mode = body.mode === "demo" || body.mode === "live" || body.mode === "paper" ? body.mode : null;
+        if (!mode) return NextResponse.json({ ok: false, error: "mode must be paper, demo or live" }, { status: 400 });
+        await setCompoundMode(mode);
         return NextResponse.json({ ok: true, desk: await getCompoundDeskState() });
       }
       case "stop": {
