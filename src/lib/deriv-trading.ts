@@ -3,6 +3,7 @@ import { requestDerivOtp } from "@/lib/deriv-v1";
 import { DerivError } from "@/lib/deriv-auth";
 export { DerivError };
 import { DerivSocket, derivEndpoints, withPublicSocket } from "@/lib/deriv-socket";
+import { anchorBarrier, symbolDecimals } from "@/lib/touch";
 
 export { DerivSocket, derivEndpoints, withPublicSocket };
 
@@ -146,6 +147,46 @@ export type DerivTradeResult = {
   entryEpoch: number;
   balanceAfter: number;
   longcode: string;
+  /**
+   * The level actually sent, after re-anchoring. Null when no anchor was asked
+   * for. Recorded rather than inferred: a leg whose barrier was rebuilt is a
+   * different contract from the one the analysis quoted, and settlement has to
+   * measure the one that exists.
+   */
+  barrierUsed: number | null;
+  /** Live spot the barrier was rebuilt around, when it was rebuilt. */
+  anchorSpot: number | null;
+};
+
+/**
+ * Re-price the barrier against where price actually is, immediately before buying.
+ *
+ * This exists because of the one failure mode the ladder hit over and over:
+ *
+ *   "Barrier must be at least [_1, %d pip, %d pips] away from the spot."
+ *
+ * The proposal succeeded when it was made and the buy was rejected milliseconds
+ * later, at the same barrier. Nothing was malformed. What had happened is that the
+ * barrier was chosen from the LAST TICK of the tick history, and then a trade
+ * socket was opened — with up to three handshake attempts — before the order was
+ * sent. On R_75 at 0.007%/second, the barrier was only 0.02% away, so three
+ * seconds of ordinary drift closed the whole gap and Deriv correctly refused a
+ * barrier that was now at the spot. The bot had asked for a barrier that no longer
+ * meant what it measured.
+ *
+ * The fix is not a retry: retrying the same stale barrier fails the same way and
+ * spends another handshake getting there. The barrier is a DISTANCE, so the
+ * distance is preserved and the level is recomputed from the price at the moment
+ * of asking. A 0.02% barrier stays 0.02% away no matter how long the round trip
+ * took, which is what the analysis described in the first place.
+ *
+ * Everything downstream reads the level that was actually used, so settlement
+ * measures the contract that exists rather than the one that was planned.
+ */
+export type BarrierAnchor = {
+  mode: "spot-relative";
+  /** Signed distance from spot as a fraction: +0.0002, or -0.0002 for below. */
+  distanceRatio: number;
 };
 
 export async function placeDerivTrade(input: {
@@ -163,6 +204,11 @@ export async function placeDerivTrade(input: {
   /** Barrier level for touch/barrier contracts. Must match the symbol's own
    *  tick precision or Deriv rejects the proposal. */
   barrier?: number | string | null;
+  /**
+   * When supplied, the barrier is recomputed from live spot just before the
+   * proposal instead of being taken from `barrier`. See `BarrierAnchor`.
+   */
+  barrierAnchor?: BarrierAnchor | null;
   stake: number;
   duration: number;
   durationUnit: string;
@@ -181,8 +227,23 @@ export async function placeDerivTrade(input: {
       // v1 renamed `symbol` → `underlying_symbol`.
       underlying_symbol: input.symbol,
     };
-    if (input.barrier !== undefined && input.barrier !== null && input.barrier !== "") {
-      proposalPayload.barrier = String(input.barrier);
+    // Anchor the barrier to live spot when asked, so a slow handshake cannot turn
+    // a measured distance into a level sitting on the price.
+    let resolvedBarrier: number | null = null;
+    if (input.barrierAnchor) {
+      const last = await fetchDerivTicksOn(socket, input.symbol, 2);
+      const liveSpot = last.length > 0 ? last[last.length - 1].quote : null;
+      if (liveSpot && liveSpot > 0) {
+        resolvedBarrier = anchorBarrier(
+          liveSpot,
+          input.barrierAnchor.distanceRatio,
+          symbolDecimals(last),
+        );
+      }
+    }
+    const barrierToSend = resolvedBarrier ?? input.barrier;
+    if (barrierToSend !== undefined && barrierToSend !== null && barrierToSend !== "") {
+      proposalPayload.barrier = String(barrierToSend);
     }
     const proposalResponse = await socket.request(proposalPayload);
     const proposal = (proposalResponse.proposal as AnyMessage) ?? {};
@@ -235,6 +296,8 @@ export async function placeDerivTrade(input: {
       entryEpoch: asNumber(buy.purchase_time, Math.floor(Date.now() / 1000)),
       balanceAfter,
       longcode: asString(proposal.longcode),
+      barrierUsed: resolvedBarrier,
+      anchorSpot: resolvedBarrier === null ? null : asNumber(proposal.spot, NaN) || null,
     };
   } finally {
     socket.close();

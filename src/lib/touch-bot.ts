@@ -37,6 +37,8 @@ import {
   touchProbability,
   barrierDistanceAtBreakEven,
   requiredVolatilityMultiple,
+  roundToSymbol,
+  symbolDecimals,
   type VolatilityEstimate,
 } from "@/lib/touch";
 
@@ -180,25 +182,9 @@ export const DEFAULT_TOUCH_BOT: TouchBotConfig = {
   minPayoutRate: 0,
 };
 
-/**
- * Absolute precision a symbol quotes to, derived from observed ticks.
- *
- * Deriv rejects barriers finer than the symbol's own tick size, so this is not a
- * cosmetic detail — a 5-decimal barrier on a 2-decimal index is a validation
- * error and the trade never happens.
- */
-export function symbolDecimals(ticks: Array<{ quote: number }>): number {
-  for (let i = ticks.length - 1; i >= 0; i -= 1) {
-    const text = String(ticks[i].quote);
-    const dot = text.indexOf(".");
-    if (dot >= 0) return Math.min(5, text.length - dot - 1);
-  }
-  return 2;
-}
-
-export function roundToSymbol(value: number, decimals: number): number {
-  return Number(value.toFixed(decimals));
-}
+/* Precision helpers live in `touch.ts` so the order path can share them without
+ * importing this module, which imports the order path. */
+export { symbolDecimals, roundToSymbol };
 
 /**
  * Choose the best Touch/No Touch trade, given measured volatility and the
@@ -380,6 +366,29 @@ export function chooseTouchTrade(input: {
       `because it assumes continuous monitoring and real ticks are sampled.`,
   };
 }
+
+/**
+ * How long the market takes to travel the barrier's own distance, in seconds.
+ *
+ * This is the number that explains the rejections. A barrier 0.02% from spot on a
+ * symbol moving 0.0134%/second is consumed by about 1.5 seconds of ordinary drift
+ * — and the order path spends a handshake (retried up to three times) between
+ * measuring the distance and sending the level. When that number is smaller than
+ * a round trip, the trade was never placeable at that distance, no matter how
+ * good the model looked.
+ *
+ * Reported alongside the decision so the desk can say "this barrier survives 1.5s
+ * of drift" instead of leaving someone to discover it through a wall of venue
+ * rejections. It is also why re-anchoring — recomputing the level from live spot
+ * immediately before the buy — is the fix rather than a retry.
+ */
+export function secondsOfDrift(distancePct: number, perSecondPct: number): number | null {
+  if (!(perSecondPct > 0) || !(distancePct > 0)) return null;
+  return distancePct / perSecondPct;
+}
+
+/** A barrier this tight cannot survive a typical quote-then-buy round trip. */
+export const DRIFT_WARNING_SECONDS = 5;
 
 /**
  * Barrier levels to ask Deriv about, around spot on both sides.
@@ -712,7 +721,22 @@ export type TouchCycleResult = {
   } | null;
   /** Which side the ladder was placed on, and why. */
   ladder: { side: TouchSide | null; rungs: number; reason: string } | null;
-  executed: { contractId: string; stake: number; payout: number | null } | null;
+  /**
+   * How long the chosen barrier's own distance lasts at the measured volatility.
+   *
+   * The honest counterweight to a high modelled probability at a tiny distance:
+   * a barrier consumed in 1.5 seconds has to survive the handshake that places it.
+   * Null when there is no trade or no volatility to divide by.
+   */
+  driftSeconds: number | null;
+  executed: {
+    contractId: string;
+    stake: number;
+    payout: number | null;
+    /** The barrier actually bought, after re-anchoring to live spot. */
+    barrierUsed: number;
+    anchorSpot: number | null;
+  } | null;
   error: string | null;
 };
 
@@ -747,6 +771,7 @@ export async function runTouchCycle(input: {
     bestQuote: null,
     neighbour: null,
     ladder: null,
+    driftSeconds: null,
     executed: null,
     error: null,
   };
@@ -904,6 +929,10 @@ export async function runTouchCycle(input: {
     decision,
     bestQuote,
     neighbour,
+    driftSeconds:
+      decision.action === "trade"
+        ? secondsOfDrift(decision.plan.distancePct, vol.perSecond * 100)
+        : null,
     ladder: measured.ladder
       ? { side: measured.ladder.side, rungs: measured.ladder.barriers.length, reason: measured.ladder.reason }
       : null,
@@ -933,13 +962,24 @@ export async function runTouchCycle(input: {
       symbol: input.symbol,
       side: decision.plan.side === "touch" ? "RISE" : "FALL",
       contractType: decision.plan.contractType,
+      // The distance is the decision; the level is just where it happens to sit
+      // right now. Sending the level measured at quote time is what got orders
+      // refused with "barrier must be at least ... away from the spot" whenever the
+      // handshake outlasted the barrier's own distance.
+      barrierAnchor: { mode: "spot-relative", distanceRatio: decision.plan.distanceRatio },
       barrier: decision.plan.barrier,
       stake: orderStake,
       duration: input.durationMinutes,
       durationUnit: "m",
       currency: input.account.currency,
     });
-    result.executed = { contractId: placed.contractId, stake: placed.buyPrice, payout: placed.payout };
+    result.executed = {
+      contractId: placed.contractId,
+      stake: placed.buyPrice,
+      payout: placed.payout,
+      barrierUsed: placed.barrierUsed ?? decision.plan.barrier,
+      anchorSpot: placed.anchorSpot,
+    };
   } catch (caught) {
     result.error = caught instanceof Error ? caught.message : "Order placement failed";
   }

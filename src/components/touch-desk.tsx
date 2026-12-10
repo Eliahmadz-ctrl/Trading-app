@@ -55,6 +55,8 @@ type Measurement = {
     | null;
   quoted: { touch: number; notouch: number } | null;
   neighbour: { distancePct: number; qualifies: boolean; modelledProbability: number; breakEven: number } | null;
+  /** Seconds the chosen barrier's distance survives at the measured volatility. */
+  driftSeconds?: number | null;
   error: string | null;
 };
 
@@ -839,6 +841,21 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
                   ? `${plan.qualifying} of ${plan.rungs} quoted rungs qualified; this is the nearest of them.`
                   : "Nearest qualifying barrier."}
               </p>
+              {/* A barrier whose distance is consumed in less time than it takes
+                  to place the order is not placeable, however good the model
+                  looks. This is the direct explanation for the wall of
+                  "Barrier must be at least ... away from the spot" rejections:
+                  the level was measured, then a handshake ran, then the level
+                  arrived somewhere price had already been. */}
+              {typeof measurement?.driftSeconds === "number" && measurement.driftSeconds < 5 && (
+                <p className="mt-1 rounded-lg bg-amber-300/8 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-200">
+                  This barrier is only{" "}
+                  <span className="font-semibold">{measurement.driftSeconds.toFixed(1)}s</span> of ordinary drift from
+                  spot. Placing an order takes about that long, so the level can be sitting on the price by the time it
+                  arrives and Deriv rejects it as too close. Orders are now re-anchored to live price immediately before
+                  the buy, so the measured distance is preserved — but a barrier this tight is one tick from invalid.
+                </p>
+              )}
               {measurement?.neighbour && (
                 <p className="mt-1.5 text-[10.5px] leading-relaxed text-slate-500">
                   The rung inside it ({measurement.neighbour.distancePct.toFixed(3)}%){" "}
@@ -1219,7 +1236,14 @@ function LegRow({ leg }: { leg: TouchTradeView }) {
       <td className="px-3 py-2 font-mono text-slate-400">{pct(leg.modelledProbability)}</td>
       <td className="px-3 py-2 font-mono text-slate-300">{money(leg.stake)}</td>
       <td className={`px-3 py-2 font-mono font-semibold ${leg.profit === null ? "text-slate-500" : leg.profit >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
-        {leg.profit === null ? "open" : `${leg.profit >= 0 ? "+" : ""}${money(leg.profit)}`}
+        {/* A leg Deriv refused has no profit and is not open. Saying "open" for
+            both made rejected orders look like live trades in the P&L column —
+            the desk showed a wall of "open" for orders that never existed. */}
+        {leg.status === "failed" || leg.status === "skipped"
+          ? "—"
+          : leg.profit === null
+            ? "open"
+            : `${leg.profit >= 0 ? "+" : ""}${money(leg.profit)}`}
       </td>
       <td className={`px-3 py-2 ${tone}`}>
         {leg.status}

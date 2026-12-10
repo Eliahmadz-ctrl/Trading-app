@@ -5,8 +5,16 @@
 // $1.00 stake -> $1.20 payout at 2 minutes on Volatility 100. That is a +20%
 // profit rate, so break-even is 83.3% - and the bot must behave correctly under
 // that brutal hurdle, not under a flattering 92%.
-import { chooseTouchTrade, probeBarriers, symbolDecimals, roundToSymbol, touchBreakEvenReport } from "../src/lib/touch-bot";
-import { estimateVolatility, touchProbability } from "../src/lib/touch";
+import {
+  chooseTouchTrade,
+  DRIFT_WARNING_SECONDS,
+  probeBarriers,
+  roundToSymbol,
+  secondsOfDrift,
+  symbolDecimals,
+  touchBreakEvenReport,
+} from "../src/lib/touch-bot";
+import { anchorBarrier, estimateVolatility, touchProbability } from "../src/lib/touch";
 
 let pass = 0, fail = 0;
 const check = (label: string, got: unknown, want: unknown, tol = 1e-9) => {
@@ -245,6 +253,46 @@ check("hopeless setup explains itself", /break-even/i.test(hopeless.reason), tru
 // reachable because it was under the maximum.
 const poorButReachable = chooseQuoteLadder({ spot: 500, decimals: 2, vol, horizonSeconds: 120, payoutRate: 0.0001 });
 check("poor payout switches side rather than giving up", poorButReachable.side, "notouch");
+
+// ---------------------------------------------------------------------------
+// Barrier re-anchoring: the fix for "Barrier must be at least ... away from the
+// spot".
+//
+// The real numbers from production: on R_75 the desk quoted Touch barriers at
+// 0.020% with a per-second vol of 0.0134%, so the barrier's own distance was
+// worth about 1.5 seconds of drift. The order path then opened an
+// authenticated socket — retried up to three times — before sending the level
+// measured when the ladder was quoted. By then price had moved through the
+// barrier and Deriv correctly refused it. The quote succeeded; the price had
+// simply moved on.
+// ---------------------------------------------------------------------------
+
+// The distance is preserved; the level follows the price.
+const reAnchored = anchorBarrier(40000, 0.0002, 4);
+check("re-anchoring puts the barrier 0.02% above the new spot", reAnchored, 40008);
+check("re-anchoring preserves the distance, not the level", Math.abs(anchorBarrier(42552.5396, 0.0002, 4) - 42561.0501) < 0.01, true);
+
+// A negative distance is a barrier below spot; the sign has to survive.
+check("a below-spot barrier stays below", anchorBarrier(40000, -0.0002, 4), 39992);
+check("a below-spot barrier is still below at another price", anchorBarrier(42552.5396, -0.0002, 4) < 42552.5396, true);
+
+// Rounding has to land on the symbol's own precision, or the rebuilt level is
+// rejected for a different reason than the one being fixed.
+check("re-anchored levels round to the symbol's decimals", anchorBarrier(42552.5396, 0.0002, 2), 42561.05);
+check("a 2-decimal symbol gets a 2-decimal barrier", String(anchorBarrier(42552.5396, 0.0002, 2)).split(".")[1].length, 2);
+
+// The distance after re-anchoring is the distance that was asked for.
+const rebuilt = anchorBarrier(42552.5396, 0.0002, 4);
+const rebuiltPct = (Math.abs(rebuilt - 42552.5396) / 42552.5396) * 100;
+check("the rebuilt barrier is 0.020% away, as measured", Math.round(rebuiltPct * 1000) / 1000, 0.02);
+
+// The diagnostic that explains it: a barrier consumed in under a round trip
+// cannot be placed no matter how good the model looks.
+check("R_75's 0.020% barrier lasts ~1.5s of drift", Math.round((secondsOfDrift(0.02, 0.0134) ?? 0) * 10) / 10, 1.5);
+check("a barrier that survives the round trip is not warned about", (secondsOfDrift(0.2, 0.0134) as number) > DRIFT_WARNING_SECONDS, true);
+check("a barrier consumed by the handshake is warned about", (secondsOfDrift(0.02, 0.0134) as number) < DRIFT_WARNING_SECONDS, true);
+check("no volatility means no claim", secondsOfDrift(0.02, 0), null);
+check("no distance means no claim", secondsOfDrift(0, 0.0134), null);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 console.log(`\nAt the dtrader quote ($1 -> $1.20, 2 min, 83.3% break-even):`);

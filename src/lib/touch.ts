@@ -48,6 +48,43 @@ export type BarrierSpec = {
 };
 
 /**
+ * Absolute precision a symbol quotes to, derived from observed ticks.
+ *
+ * Deriv rejects barriers finer than the symbol's own tick size, so this is not a
+ * cosmetic detail — a 5-decimal barrier on a 2-decimal index is a validation
+ * error and the trade never happens.
+ *
+ * It lives here rather than in `touch-bot` because the ORDER path needs it too:
+ * rebuilding a barrier around live spot has to round to the same precision the
+ * quote used, or the rebuilt level is rejected for a different reason than the
+ * one being fixed.
+ */
+export function symbolDecimals(ticks: Array<{ quote: number }>): number {
+  for (let i = ticks.length - 1; i >= 0; i -= 1) {
+    const text = String(ticks[i].quote);
+    const dot = text.indexOf(".");
+    if (dot >= 0) return Math.min(5, text.length - dot - 1);
+  }
+  return 2;
+}
+
+export function roundToSymbol(value: number, decimals: number): number {
+  return Number(value.toFixed(decimals));
+}
+
+/**
+ * Rebuild a barrier level from live spot, preserving a measured distance.
+ *
+ * The distance is the thing the analysis decided on; the absolute level is just
+ * where that distance sits at this instant. Keeping them as two values is what
+ * lets the order path ask again for "0.02% away" instead of replaying "485.52"
+ * against a price that has moved on.
+ */
+export function anchorBarrier(spot: number, distanceRatio: number, decimals: number): number {
+  return roundToSymbol(spot * (1 + distanceRatio), decimals);
+}
+
+/**
  * The smallest stake Deriv will accept, in account currency.
  *
  * This is a venue limit, not a preference, and it appeared as the literal

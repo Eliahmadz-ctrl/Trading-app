@@ -633,7 +633,10 @@ export async function runCompoundCycle(trigger: "auto" | "manual"): Promise<Comp
       symbol: config.symbol,
       contractType: plan.contractType,
       stake: executed?.stake ?? gate.stake,
-      barrier: plan.barrier,
+      // The barrier the venue actually filled. Re-anchoring moves the level to
+      // preserve the measured distance, so recording the planned one would point
+      // settlement at a barrier that was never traded.
+      barrier: executed?.barrierUsed ?? plan.barrier,
       barrierDistancePct: plan.distancePct,
       modelledProbability: plan.modelledProbability,
       breakEvenProbability: plan.breakEven,
@@ -665,7 +668,8 @@ export async function runCompoundCycle(trigger: "auto" | "manual"): Promise<Comp
         action: "trade",
         reason: result.decision.reason,
         spot: result.spot,
-        barrier: plan.barrier,
+        barrier: executed?.barrierUsed ?? plan.barrier,
+        anchorSpot: executed?.anchorSpot ?? null,
         contractType: plan.contractType,
         contractId: executed?.contractId ?? null,
         expiresAt: expiresAt.toISOString(),

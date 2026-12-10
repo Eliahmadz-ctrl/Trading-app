@@ -557,7 +557,10 @@ async function executeTouchCycle(trigger: "auto" | "manual"): Promise<TouchEngin
         symbol: config.symbol,
         contractType: plan.contractType,
         stake: executed?.stake ?? plan.fixedStake ?? gate.stake,
-        barrier: plan.barrier,
+        // The filled level, not the planned one: the barrier is re-anchored to
+        // live spot immediately before the order, so these differ by however far
+        // price travelled during the handshake.
+        barrier: executed?.barrierUsed ?? plan.barrier,
         barrierDistancePct: plan.distancePct,
         modelledProbability: plan.modelledProbability,
         breakEvenProbability: plan.breakEven,
@@ -997,6 +1000,7 @@ async function measureTouchFresh(input: {
   breakEvenDistancePct: { touch: number | null; notouch: number | null } | null;
   ladder: Array<{ distancePct: number; barrier: number; touch: number; notouch: number }>;
   decision: TouchCycleResult["decision"] | null;
+  driftSeconds: number | null;
   quoted: { touch: number; notouch: number } | null;
   neighbour: TouchCycleResult["neighbour"];
   error: string | null;
@@ -1016,6 +1020,7 @@ async function measureTouchFresh(input: {
       decision: null,
       quoted: null,
       neighbour: null,
+    driftSeconds: null,
       // A transport failure is translated here, at the boundary where it stops
       // being a socket detail. `ws`'s handshake text ("Unexpected server
       // response: 429") reached the operator verbatim before this: it named the
@@ -1035,6 +1040,7 @@ async function measureTouchFresh(input: {
       decision: null,
       quoted: null,
       neighbour: null,
+    driftSeconds: null,
       error: "Fewer than 31 ticks — refusing to estimate volatility",
     };
   }
@@ -1053,6 +1059,7 @@ async function measureTouchFresh(input: {
       decision: null,
       quoted: null,
       neighbour: null,
+    driftSeconds: null,
       error: "Volatility could not be estimated",
     };
   }
@@ -1091,6 +1098,10 @@ async function measureTouchFresh(input: {
     decision: cycle.decision,
     quoted: { touch: cycle.quotedSides.touch, notouch: cycle.quotedSides.notouch },
     neighbour: cycle.neighbour,
+    // How long this barrier's distance lasts at the measured volatility. Carried
+    // through to the desk so a barrier that a handshake can outlast is visible
+    // before an order, not only after a rejection.
+    driftSeconds: cycle.driftSeconds,
     // Translated at the source, not only in the component: this value is stored
     // and returned by the API, so anything that reads the endpoint directly —
     // the desk, a curl, a future client — gets the explanation rather than the
