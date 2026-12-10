@@ -206,12 +206,12 @@ export function CompoundDesk({
   const attemptsLeft = Math.max(0, config.maxFailedAttempts - state.failedAttempts);
   const rungStake = state.nextStake ?? config.principal;
   const activeAccount = desk.accounts.find((a) => a.id === desk.activeAccountId) ?? null;
-  const hasLive = desk.accounts.some((a) => a.accountType !== "demo");
-  const hasDemo = desk.accounts.some((a) => a.accountType === "demo");
+  const hasLive = desk.accounts.some((a) => !a.isVirtual);
+  const hasDemo = desk.accounts.some((a) => a.isVirtual);
   const accountReady =
     activeAccount !== null &&
     activeAccount.status === "connected" &&
-    (startMode === "demo" ? activeAccount.accountType === "demo" : activeAccount.accountType !== "demo");
+    (startMode === "demo" ? activeAccount.isVirtual : !activeAccount.isVirtual);
   const exhausted = state.failedAttempts >= config.maxFailedAttempts;
 
   /**

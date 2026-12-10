@@ -727,7 +727,16 @@ export async function recentCompoundLegs(limit = 12) {
 export type CompoundDesk = {
   config: CompoundConfig;
   state: CompoundRuntime;
-  accounts: Array<{ id: number; loginId: string; label: string; accountType: string; currency: string; balance: number | null; status: string }>;
+  accounts: Array<{
+    id: number;
+    loginId: string;
+    label: string;
+    accountType: string;
+    isVirtual: boolean;
+    currency: string;
+    balance: number | null;
+    status: string;
+  }>;
   activeAccountId: number | null;
   legs: Awaited<ReturnType<typeof recentCompoundLegs>>;
   openLeg: Awaited<ReturnType<typeof openCompoundLeg>>;
@@ -759,10 +768,11 @@ export async function getCompoundDeskState(): Promise<CompoundDesk> {
   // one. `accountRows` is ordered by id DESC, so adding a real account made it the
   // implicit target of a DEMO ladder — connecting live money silently re-pointed a
   // demo run at a funded account, and the only symptom was a blocked preflight.
-  const wantedType = state.engineMode === "demo" ? "demo" : state.engineMode === "live" ? "real" : null;
+  const wantVirtual =
+    state.engineMode === "demo" ? true : state.engineMode === "live" ? false : null;
   const activeAccountId =
     config.activeAccountId ??
-    accountRows.find((row) => row.status === "connected" && (!wantedType || row.accountType === wantedType))
+    accountRows.find((row) => row.status === "connected" && (wantVirtual === null || row.isVirtual === wantVirtual))
       ?.id ??
     accountRows.find((row) => row.status === "connected")?.id ??
     null;
@@ -781,6 +791,7 @@ export async function getCompoundDeskState(): Promise<CompoundDesk> {
       loginId: row.loginId,
       label: row.label ?? row.loginId,
       accountType: row.accountType,
+      isVirtual: row.isVirtual,
       currency: row.currency,
       balance: row.balance,
       status: row.status,

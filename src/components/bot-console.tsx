@@ -234,7 +234,9 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
   // with a real account linked: the Arm button stayed disabled, the Live start
   // mode stayed greyed out, and the page said "Connect a real account" over an
   // account already connected. Anything that is not demo is live money.
-  const hasLiveAccount = state.accounts.some((account) => account.accountType !== "demo");
+  const hasLiveAccount = state.accounts.some(
+    (account) => account.accountType !== "demo" || (account as { isVirtual?: boolean }).isVirtual === false,
+  );
   const engineRunning = state.runtime.running;
   const openPositions = useMemo(() => state.trades.filter((trade) => trade.status === "open"), [state.trades]);
   const displaySignal = useMemo(() => {
