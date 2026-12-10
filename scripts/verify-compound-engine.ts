@@ -43,8 +43,12 @@ async function main() {
     runCompoundCycle,
     COMPOUND_STRATEGY,
     ladderConfig,
+    payoutDemand,
+    projectionRate,
   } = await import("../src/lib/compound-engine");
-  const { worstCaseLoss, stakeForRung } = await import("../src/lib/compound-ladder");
+  const { worstCaseLoss, stakeForRung, projectLadder, assertLadderInvariant } = await import(
+    "../src/lib/compound-ladder"
+  );
 
   const wipe = async () => {
     await db.delete(trades).where(eq(trades.strategy, COMPOUND_STRATEGY)).execute?.();
@@ -343,6 +347,156 @@ async function main() {
     await db.delete(accTable);
     await db.update(cfgTable).set({ activeAccountId: null }).where(eq(cfgTable.id, 1));
     await db.update(rtTable).set({ running: false, engineMode: "paper" }).where(eq(rtTable.id, 1));
+  }
+
+  /* --- 15. The take-profit, stopped vs rotating ------------------------- */
+
+  /* The two behaviours have to be told apart by what the ENGINE does, not by the
+   * wording of a stop reason. A repeating take-profit that forgot to move the
+   * baseline would re-fire on the very next settlement and the ladder would sit
+   * still while claiming to rotate; one that forgot to clear the rung would call
+   * a mid-run state "rotated". Both are checked here against real rows. */
+  {
+    await db.delete(trades).where(eq(trades.strategy, COMPOUND_STRATEGY)).execute?.();
+    await db.update(compoundConfig).set({
+      principal: 1,
+      entries: 2,
+      maxFailedAttempts: 3,
+      autoTrade: true,
+      stopLoss: 0,
+      takeProfit: 0.5,
+      takeProfitRepeats: false,
+      cooldownSeconds: 0,
+      activeAccountId: null,
+    }).where(eq(compoundConfig.id, 1));
+    await db.update(compoundRuntime).set({
+      running: true, engineMode: "paper", entry: 1, earned: 0, nextStake: 1,
+      sessionPnl: 0, pnlBaseline: 0, failedAttempts: 0, runsCompleted: 0,
+    }).where(eq(compoundRuntime.id, 1));
+
+    // One win of +$0.60 crosses the $0.50 target.
+    await applyLadderOutcome(0.6);
+    let rt = (await ensureCompoundRows()).state;
+    check("take-profit off-repeat stops the ladder", rt.running, false);
+    ok("and says so", /take-profit/i.test(String(rt.stopReason)));
+
+    // Now with rotation on: same win, same target.
+    await db.update(compoundConfig).set({ takeProfitRepeats: true }).where(eq(compoundConfig.id, 1));
+    await db.update(compoundRuntime).set({
+      running: true, entry: 1, earned: 0, nextStake: 1,
+      sessionPnl: 0, pnlBaseline: 0, failedAttempts: 2, runsCompleted: 0, stopReason: null,
+    }).where(eq(compoundRuntime.id, 1));
+
+    await applyLadderOutcome(0.6);
+    rt = (await ensureCompoundRows()).state;
+    check("a repeating take-profit keeps the ladder running", rt.running, true);
+    check("it banks the profit rather than discarding it", rt.sessionPnl, 0.6);
+    /* The baseline moving is the whole difference between "rotating" and "stuck
+     * at the target refusing every cycle". */
+    check("the target is re-measured from the new baseline", rt.pnlBaseline, 0.6);
+    check("rotation starts a fresh run at entry 1", rt.entry, 1);
+    check("rotation resets the run's banked profit", rt.earned, 0);
+    check("rotation returns the stake to the principal", rt.nextStake, 1);
+    check("rotation clears the attempt budget", rt.failedAttempts, 0);
+    ok("it does not claim to have stopped", rt.stopReason === null);
+
+    /* A second win pushes the session to $1.20, over the target again — and it
+     * must rotate again rather than stopping. */
+    await applyLadderOutcome(0.6);
+    rt = (await ensureCompoundRows()).state;
+    check("the second target rotates too", rt.running, true);
+    check("the baseline follows each banked target", rt.pnlBaseline, 1.2);
+    check("the session total keeps both wins", rt.sessionPnl, 1.2);
+
+    /* Rotation must not resurrect a stopped ladder: the gate, not the rotation,
+     * decides whether it trades, and a spent budget still stops it. */
+    await db.update(compoundConfig).set({ takeProfitRepeats: false, entries: 1 }).where(eq(compoundConfig.id, 1));
+    await db.update(compoundRuntime).set({ running: true, failedAttempts: 3 }).where(eq(compoundRuntime.id, 1));
+    const blocked = evaluateCompoundGate(
+      (await ensureCompoundRows()).config,
+      (await ensureCompoundRows()).state,
+      { openLegs: 0, account: null, now: Date.now() },
+    );
+    check("a spent budget still refuses regardless of rotation", blocked.allowed, false);
+  }
+
+  /* --- 16. The payout demand the desk and the cycle share ------------------ */
+  {
+    await db.update(compoundConfig).set({
+      principal: 1, entries: 3, secondRungFloor: 1, hundredPercentPayout: false,
+      takeProfit: 0, takeProfitRepeats: false,
+    }).where(eq(compoundConfig.id, 1));
+    let cfgRow = (await ensureCompoundRows()).config;
+    let demand = payoutDemand(cfgRow, { stake: 1, earned: 0 });
+    check("a $1 principal at no switch demands nothing", demand.requiredRate, 0);
+
+    await db.update(compoundConfig).set({ hundredPercentPayout: true }).where(eq(compoundConfig.id, 1));
+    cfgRow = (await ensureCompoundRows()).config;
+    demand = payoutDemand(cfgRow, { stake: 1, earned: 0 });
+    check("the 100% switch demands a +100% payout", demand.requiredRate, 1);
+    ok("and explains that $1 must return $2", /return \$2\.00/.test(demand.reason));
+
+    await db.update(compoundConfig).set({ hundredPercentPayout: false, principal: 0.35 }).where(eq(compoundConfig.id, 1));
+    cfgRow = (await ensureCompoundRows()).config;
+    demand = payoutDemand(cfgRow, { stake: 0.35, earned: 0 });
+    ok("a $0.35 principal demands a large payout for entry 2", demand.requiredRate > 1.8);
+    ok("the shortfall is named in dollars", /\$0\.42/.test(demand.reason));
+
+    /* The stricter of the two wins. */
+    await db.update(compoundConfig).set({ hundredPercentPayout: true, principal: 0.35 }).where(eq(compoundConfig.id, 1));
+    cfgRow = (await ensureCompoundRows()).config;
+    demand = payoutDemand(cfgRow, { stake: 0.35, earned: 0 });
+    ok("the second-rung rule outranks the 100% request when stricter", demand.requiredRate > 1.8);
+
+    /* The projection must describe the bot that is actually running. With the
+       100% switch on, a +20% ladder on screen was a table about a different bot. */
+    await db.update(compoundConfig).set({ hundredPercentPayout: false, principal: 1 }).where(eq(compoundConfig.id, 1));
+    cfgRow = (await ensureCompoundRows()).config;
+    check("a projection with no switch and no quote assumes +20%", projectionRate(cfgRow, null), 0.2);
+
+    await db.update(compoundConfig).set({ hundredPercentPayout: true }).where(eq(compoundConfig.id, 1));
+    cfgRow = (await ensureCompoundRows()).config;
+    check("the 100% switch makes the projection assume +100%", projectionRate(cfgRow, null), 1);
+
+    /* A real quote beats the switch... */
+    check("a measured quote outranks the switch", projectionRate(cfgRow, 0.18), 0.18);
+    /* ...but a demand describes the NEXT rung and outranks both. A stale +20%
+       quote kept the table on the old payout after the switch was turned on. */
+    check("a demand outranks a stale measured quote", projectionRate(cfgRow, 0.18, 1.86), 1.86);
+
+    const doubled = projectLadder({ principal: 1, entries: 3, maxFailedAttempts: 1 }, projectionRate(cfgRow, null));
+    check("at +100% rung 2 stakes $2.00", doubled[1].stake, 2);
+    check("at +100% rung 3 stakes $4.00", doubled[2].stake, 4);
+    /* And the invariant still holds under the doubling, which is the property at
+       risk every time a payout rate changes. */
+    check("the invariant survives a +100% payout", assertLadderInvariant({ principal: 1, entries: 5, maxFailedAttempts: 1 }, 1), null);
+
+    // Leave the row exactly as it was found. A verify run that leaves
+    // `hundredPercentPayout` on and the principal at $0.35 turns the next local
+    // session into a debugging exercise nobody asked for — the same class of
+    // leak as the mode and rung state that made earlier sections interdependent.
+    await db.update(compoundConfig).set({
+      principal: 1,
+      entries: 6,
+      secondRungFloor: 1,
+      hundredPercentPayout: false,
+      takeProfit: 0,
+      takeProfitRepeats: false,
+      stopLoss: 0,
+      cooldownSeconds: 0,
+    }).where(eq(compoundConfig.id, 1));
+    await db.update(compoundRuntime).set({
+      running: false,
+      entry: 1,
+      earned: 0,
+      nextStake: 1,
+      sessionPnl: 0,
+      pnlBaseline: 0,
+      failedAttempts: 0,
+      runsCompleted: 0,
+      stopReason: null,
+      engineMode: "paper",
+    }).where(eq(compoundRuntime.id, 1));
   }
 
   await wipe();

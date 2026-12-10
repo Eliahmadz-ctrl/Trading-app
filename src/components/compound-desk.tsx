@@ -396,6 +396,60 @@ export function CompoundDesk({
         </div>
       </div>
 
+      {/* The +100% switch, costed.
+          The switch doubles the payout and moves the trade to the nearest few
+          ticks, where the win probability is close to a coin flip. Both of those
+          are necessary consequences of asking for 100% and neither is a reason not
+          to offer it — but a desk that showed only "you get 100%" would be
+          advertising the numerator and hiding the denominator. */}
+      {desk.payoutComparison && (
+        <div className="mt-4 rounded-2xl border border-white/8 bg-ink-850/50 p-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+              What the payout mode costs
+            </p>
+            <p className="text-[9.5px] text-slate-600">measured at the last cycle&rsquo;s own quotes</p>
+          </div>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            {desk.payoutComparison.map((row) => {
+              const active = row.mode === (config.hundredPercentPayout ? "hundred-percent" : "compounding");
+              return (
+                <div
+                  key={row.mode}
+                  className={`rounded-xl border px-3 py-2 ${
+                    active ? "border-lime/35 bg-lime/[0.06]" : "border-white/8 bg-white/[0.02]"
+                  }`}
+                >
+                  <div className="flex items-baseline justify-between">
+                    <span className={`text-[11.5px] font-semibold ${active ? "text-lime" : "text-slate-400"}`}>
+                      {row.mode === "compounding" ? "Compound at the quoted payout" : "Demand +100%"}
+                    </span>
+                    {active && <span className="text-[9px] uppercase tracking-wide text-lime">in use</span>}
+                  </div>
+                  <p className="mono mt-1 text-[11px] text-slate-300">
+                    pays +{(row.payoutRate * 100).toFixed(0)}% · models {(row.probability * 100).toFixed(1)}%
+                  </p>
+                  <p className="mono mt-0.5 text-[11px] text-slate-400">
+                    break-even {(row.breakEvenWinRate * 100).toFixed(1)}% · expectancy{" "}
+                    <span className={row.expectedValue >= 0 ? "text-rise" : "text-fall"}>
+                      {row.expectedValue >= 0 ? "+" : ""}${row.expectedValue.toFixed(2)}
+                    </span>{" "}
+                    per $1
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+          <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
+            Doubling the payout halves the break-even win rate, but it also moves the barrier to within a couple of
+            ticks of spot, where the model&rsquo;s probability drops toward 50%. Compounding does not create edge — it
+            multiplies whatever win rate is underneath, so read the expectancy column, not the payout column. When the
+            bar is near spot the model is at its most optimistic, because it assumes continuous monitoring of ticks that
+            arrive every two seconds.
+          </p>
+        </div>
+      )}
+
       {/* stop reason */}
       {state.stopReason && !running && (
         <p
@@ -585,6 +639,10 @@ export function CompoundDesk({
             </div>
             <div className="mt-2 grid grid-cols-2 gap-1.5">
               {([
+                // 0.35 is Deriv's own minimum stake, so it is the smallest
+                // principal that can actually be placed. A principal below it
+                // would be silently bought at the floor while the ladder reported
+                // the number typed here — see `resolveRungStake`.
                 ["principal", "Principal $", 0.35, 1000, 0.05],
                 ["entries", "Entries", 1, 50, 1],
                 ["maxFailedAttempts", "Failed attempts", 1, 50, 1],
@@ -593,6 +651,7 @@ export function CompoundDesk({
                 ["cooldownSeconds", "Cooldown (s)", 0, 3600, 5],
                 ["takeProfit", "Take profit $ (0 = off)", 0, 100000, 1],
                 ["stopLoss", "Stop loss $ (0 = off)", 0, 100000, 1],
+                ["secondRungFloor", "Entry 2 must reach $", 0, 100, 0.5],
               ] as const).map(([key, label, min, max, step]) => (
                 <label key={key} className="block">
                   <span className="block text-[9px] uppercase tracking-[0.1em] text-slate-500">{label}</span>
@@ -611,7 +670,29 @@ export function CompoundDesk({
                 </label>
               ))}
             </div>
-            <div className="mt-2">
+            <div className="mt-2 space-y-1.5">
+              <ToggleRow
+                label={config.takeProfitRepeats ? "Take profit repeats — ON" : "Take profit repeats"}
+                hint={
+                  config.takeProfit <= 0
+                    ? "Set a take-profit above to use this"
+                    : config.takeProfitRepeats
+                      ? `Banks the target and starts a fresh run at the principal, again and again`
+                      : "Stops the whole session when the target is hit"
+                }
+                checked={config.takeProfitRepeats}
+                onChange={(next) => void call("config", { takeProfitRepeats: next })}
+              />
+              <ToggleRow
+                label={config.hundredPercentPayout ? "100% per trade — ON" : "100% per trade"}
+                hint={
+                  config.hundredPercentPayout
+                    ? `Every entry must pay +100%: $1 pays $2, $10 pays $20. Refuses to trade if Deriv will not quote it`
+                    : "Compound at whatever payout Deriv quotes (usually +20%)"
+                }
+                checked={config.hundredPercentPayout}
+                onChange={(next) => void call("config", { hundredPercentPayout: next })}
+              />
               <ToggleRow
                 label="Auto-execution"
                 hint={config.autoTrade ? "Ladder may place entries" : "Ladder only measures"}
@@ -648,13 +729,40 @@ export function CompoundDesk({
                 to trade for no reason. */}
             {config.takeProfit > 0 && (
               <p className="mt-2 rounded-lg bg-amber-300/8 px-2 py-1.5 text-[9.5px] leading-relaxed text-amber-200">
-                Take profit is <span className="font-semibold">${config.takeProfit.toFixed(2)}</span> — it will stop the
-                run when the ladder is{" "}
-                <span className="font-semibold">${config.takeProfit.toFixed(2)}</span> up, which happens around entry{" "}
+                Take profit is <span className="font-semibold">${config.takeProfit.toFixed(2)}</span> — reached when the
+                ladder is{" "}
+                <span className="font-semibold">${config.takeProfit.toFixed(2)}</span> up, around entry{" "}
                 <span className="font-semibold">{firstEntryPastTakeProfit(config.principal, config.takeProfit)}</span> at
-                a 20% payout, however many entries you set. Set it to 0 to let the run reach its full length.
+                a 20% payout, however many entries you set.{" "}
+                {config.takeProfitRepeats ? (
+                  <>
+                    It <span className="font-semibold">repeats</span>: the target is banked, the attempt budget clears,
+                    and a fresh run starts at ${config.principal.toFixed(2)}.
+                  </>
+                ) : (
+                  <>It <span className="font-semibold">stops the session</span> — turn on &ldquo;Take profit
+                  repeats&rdquo; to keep rotating instead.</>
+                )}
               </p>
             )}
+            {/* What the ladder is demanding from Deriv right now, in the engine's
+                own words. Without this the "+100%" switch is invisible until a
+                rung is refused, which reads as the bot being broken. */}
+            <div className="mt-2 rounded-lg bg-white/[0.03] px-2 py-1.5">
+              <p className="text-[9.5px] uppercase tracking-[0.1em] text-slate-500">Payout demand at the next entry</p>
+              <p className="mt-0.5 text-[10.5px] leading-relaxed text-slate-300">
+                {desk.payoutDemand.requiredRate > 0 ? (
+                  <>
+                    Needs <span className="font-semibold text-lime">+{(desk.payoutDemand.requiredRate * 100).toFixed(0)}%</span>{" "}
+                    — ${rungStake.toFixed(2)} must return $
+                    {(rungStake * (1 + desk.payoutDemand.requiredRate)).toFixed(2)}.
+                  </>
+                ) : (
+                  <>No floor — any payout Deriv quotes will do.</>
+                )}
+              </p>
+              <p className="mt-0.5 text-[9.5px] leading-relaxed text-slate-600">{desk.payoutDemand.reason}</p>
+            </div>
           </div>
 
           <div className="rounded-2xl border border-white/8 bg-ink-850/50 p-4">

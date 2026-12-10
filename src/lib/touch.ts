@@ -47,6 +47,27 @@ export type BarrierSpec = {
   horizonSeconds: number;
 };
 
+/**
+ * The smallest stake Deriv will accept, in account currency.
+ *
+ * This is a venue limit, not a preference, and it appeared as the literal
+ * `0.35` in six different files — the ladder's config clamp, the Rise/Fall
+ * engine, three API routes and two desks' number inputs. Six copies of one
+ * external constant is six places for it to be wrong at once, and a stake the
+ * venue rejects is indistinguishable on screen from a strategy that refuses to
+ * trade.
+ *
+ * It lives here, next to the other facts about the market, so the ladder can ask
+ * "is this rung placeable?" by comparing against the same number the order path
+ * is clamped to.
+ */
+export const DERIV_MIN_STAKE = 0.35;
+
+/** Round a stake to the 2 decimals Deriv bills in, and refuse to go below the floor. */
+export function clampStakeFloor(stake: number): number {
+  return Math.max(DERIV_MIN_STAKE, Number(stake.toFixed(2)));
+}
+
 /* ------------------------------------------------------------------ */
 /* Normal distribution                                                 */
 /* ------------------------------------------------------------------ */

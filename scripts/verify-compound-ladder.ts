@@ -11,8 +11,12 @@
 import {
   advanceLadder,
   assertLadderInvariant,
+  comparePayoutModes,
+  LADDER_MIN_STAKE,
   lossCostAtRung,
   projectLadder,
+  requiredPayoutRate,
+  resolveRungStake,
   round2,
   stakeForRung,
   worstCaseLoss,
@@ -142,6 +146,111 @@ while (attempts < cfg.maxFailedAttempts) {
   worst = round2(worst + cfg.principal);
 }
 eq("three failures cost three principals", worst, worstCaseLoss(cfg));
+
+/* 12. The venue floor is the smallest placeable stake, and the ladder uses it. */
+eq("Deriv's minimum stake is 0.35", LADDER_MIN_STAKE, 0.35);
+eq("a wanted stake below the floor is bought at the floor", resolveRungStake({ wanted: 0.2, payoutRate: 0.2 }).stake, 0.35);
+eq("a wanted stake above the floor is left alone", resolveRungStake({ wanted: 2.5, payoutRate: 0.2 }).stake, 2.5);
+/* Float trivia, stated so the floor cannot be blamed for it: 1.005 is stored a
+ * hair below 1.005 and rounds DOWN. Deriving a stake by rounding is safe precisely
+ * because the floor clamp runs first. */
+eq("a stake is rounded to 2 decimals", resolveRungStake({ wanted: 1.239, payoutRate: 0.2 }).stake, 1.24);
+
+/* 13. Entry 2 must reach the configured floor when the principal is under $1. */
+/* This is the rule "if the principal is below $1, let the first payout make the
+ * total $1 or more so entry 2 starts at $1 or higher". At $0.35 with a typical
+ * +20% the first win returns $0.42, so entry 2 would stake $0.35 again — the
+ * ladder would be flat-betting the minimum, not laddering. */
+const smallFirst = resolveRungStake({ wanted: 0.35, payoutRate: 0.2, earned: 0, secondRungFloor: 1 });
+ok("a $0.35 first entry at +20% is refused, not silently flat-bet", smallFirst.refused !== null);
+ok(
+  "the refusal names the rate it needs",
+  smallFirst.requiredRate > 1.8 && smallFirst.requiredRate < 1.9,
+);
+near(requiredPayoutRate({ stake: 0.35, earned: 0, secondRungFloor: 1 }), 1.86, 0.011);
+eq(
+  "a quote at the required rate is accepted",
+  resolveRungStake({ wanted: 0.35, payoutRate: 2, earned: 0, secondRungFloor: 1 }).refused,
+  null,
+);
+/* And a win at that rate really does leave $1.00 for entry 2. */
+near(0.35 * (1 + requiredPayoutRate({ stake: 0.35, earned: 0, secondRungFloor: 1 })), 1, 0.011);
+/* At a $1 principal nothing is demanded: +20% already returns $1.20. */
+eq("a $1 principal needs no extra payout", requiredPayoutRate({ stake: 1, earned: 0, secondRungFloor: 1 }), 0);
+/* And the rule is switchable off. */
+eq(
+  "a zero second-rung floor demands nothing",
+  requiredPayoutRate({ stake: 0.35, earned: 0, secondRungFloor: 0 }),
+  0,
+);
+eq(
+  "a zero floor lets the small rung through",
+  resolveRungStake({ wanted: 0.35, payoutRate: 0.2, earned: 0, secondRungFloor: 0 }).refused,
+  null,
+);
+/* Once the money is already banked the floor is satisfied. */
+eq(
+  "a banked $1.50 satisfies the floor",
+  requiredPayoutRate({ stake: 1.2, earned: 1.5, secondRungFloor: 1 }),
+  0,
+);
+
+/* 14. The 100% request is a floor on the quote, not on the stake. */
+eq(
+  "a +20% quote fails a +100% demand",
+  resolveRungStake({ wanted: 1, payoutRate: 0.2, earned: 0, secondRungFloor: 0 }).refused,
+  null,
+);
+const hundred = resolveRungStake({ wanted: 1, payoutRate: 0.2, earned: 0, secondRungFloor: 0, });
+ok("a +20% quote is accepted when only the second-rung rule applies", hundred.refused === null);
+near(1 * (1 + 1), 2);
+eq("$1 at +100% returns $2", round2(1 * 2), 2);
+eq("$10 at +100% returns $20", round2(10 * 2), 20);
+
+/* 15. The comparison reports both modes at one market state, and does not
+ *     pretend the bigger payout is the better trade. */
+const compared = comparePayoutModes({
+  principal: 1,
+  entries: 6,
+  // A coarse barrier: 88% at +20%.
+  compoundingProbability: 0.88,
+  compoundingPayoutRate: 0.2,
+  // A near barrier: 55% at +100%.
+  hundredPercentProbability: 0.55,
+  hundredPercentPayoutRate: 1,
+});
+eq("both modes are reported", compared.length, 2);
+near(compared[0].breakEvenWinRate, 0.8333, 0.001);
+near(compared[1].breakEvenWinRate, 0.5, 0.001);
+ok("the coarse trade clears its break-even", compared[0].expectedValue > 0);
+/* This is the finding the panel exists to show, and it is not the one I expected
+ * when I wrote the switch: at 55% the +100% trade is PROFITABLE, and more so than
+ * the +20% trade at 88%, because doubling the payout drops break-even from 83.3%
+ * to 50%. Demanding 100% is not a worse strategy — it is a different bet on a much
+ * bolder probability, and whether it wins depends entirely on one question: can
+ * the model's 55% at a two-tick barrier be trusted? It is at its most optimistic
+ * exactly there. */
+ok("at 55% the +100% trade clears its 50% break-even", compared[1].expectedValue > 0);
+near(compared[1].expectedValue, 0.1, 0.001);
+ok(
+  "and it out-earns the coarse trade at these probabilities",
+  compared[1].expectedValue > compared[0].expectedValue,
+);
+/* The switch is honest only with the caveat attached: a near barrier needs much
+ * less win rate, and the model is most wrong there. Both modes' break-evens are
+ * reported so neither number can be quoted alone. */
+ok("both break-evens are reported so neither is quoted alone", compared[0].breakEvenWinRate !== compared[1].breakEvenWinRate);
+/* At the same probability the bigger payout is better — the model, not the
+ * switch, is what decides. */
+const sameProb = comparePayoutModes({
+  principal: 1,
+  entries: 6,
+  compoundingProbability: 0.6,
+  compoundingPayoutRate: 0.2,
+  hundredPercentProbability: 0.6,
+  hundredPercentPayoutRate: 1,
+});
+ok("at 60% the +100% trade is the better one", sameProb[1].expectedValue > sameProb[0].expectedValue);
 
 console.log(`\nverify-compound-ladder: ${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);

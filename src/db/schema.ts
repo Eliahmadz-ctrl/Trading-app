@@ -262,6 +262,42 @@ export const compoundConfig = pgTable("compound_config", {
    */
   stopLoss: doublePrecision("stop_loss").notNull().default(0),
   takeProfit: doublePrecision("take_profit").notNull().default(0),
+  /**
+   * Keep rotating runs after the take-profit fires, instead of stopping.
+   *
+   * The take-profit used to be terminal: it set `running = false`, so a run that
+   * reached the target ended the session rather than banking it and starting the
+   * next one. With this on, the target is confirmed *hit* — the run ends, the
+   * profit is kept, the attempt budget is cleared and the ladder begins its next
+   * run from the principal. The take-profit still fires; it just no longer means
+   * "and never trade again".
+   *
+   * Off by default, because silently continuing to trade past a limit somebody
+   * set is worse than stopping short of it.
+   */
+  takeProfitRepeats: boolean("take_profit_repeats").notNull().default(false),
+  /**
+   * Demand a +100% payout per trade, so $1 in returns $2 and $10 returns $20.
+   *
+   * This is a different strategy, not a bigger setting. Under the default
+   * compounding rule the rung stakes whatever Deriv pays at the nearest coarse
+   * barrier — around +20% — which is a 83% break-even. Demanding +100% moves the
+   * trade to the nearest few ticks, where the payout doubles and the win
+   * probability falls toward a coin flip, so the break-even is 50%. The switch
+   * exists because that trade-off is the user's to make; the desk shows both
+   * expected values side by side rather than implying one is free.
+   */
+  hundredPercentPayout: boolean("hundred_percent_payout").notNull().default(false),
+  /**
+   * What entry 1's win must leave, so entry 2 can start at $1.00 or more.
+   *
+   * Only bites when the principal is under this: a $1.00 principal at +20% already
+   * returns $1.20, so the rule is satisfied and nothing is demanded. A $0.35
+   * principal returns $0.42, which would leave entry 2 at $0.35 again — not a
+   * ladder, just flat-betting the minimum until it loses. Set to 0 to switch it
+   * off and accept the flat rungs.
+   */
+  secondRungFloor: doublePrecision("second_rung_floor").notNull().default(1),
   liveArmed: boolean("live_armed").notNull().default(false),
   activeAccountId: integer("active_account_id"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

@@ -218,6 +218,9 @@ const STATEMENTS = [
     cooldown_seconds integer NOT NULL DEFAULT 120,
     stop_loss double precision NOT NULL DEFAULT 0,
     take_profit double precision NOT NULL DEFAULT 0,
+    take_profit_repeats boolean NOT NULL DEFAULT false,
+    hundred_percent_payout boolean NOT NULL DEFAULT false,
+    second_rung_floor double precision NOT NULL DEFAULT 1,
     live_armed boolean NOT NULL DEFAULT false,
     active_account_id integer,
     updated_at timestamptz NOT NULL DEFAULT now()
@@ -247,6 +250,13 @@ const STATEMENTS = [
   // does not add columns to an existing table, so every later addition needs its
   // own statement or production silently keeps the old shape.
   sql`ALTER TABLE compound_runtime ADD COLUMN IF NOT EXISTS pnl_baseline double precision NOT NULL DEFAULT 0`,
+  /* The three switches added after the ladder shipped. `CREATE TABLE IF NOT
+   * EXISTS` does not add columns to an existing table, so production would keep
+   * the old shape and every read of these would be undefined — which is exactly
+   * how the hidden $10 stops survived a "fixed" deployment. */
+  sql`ALTER TABLE compound_config ADD COLUMN IF NOT EXISTS take_profit_repeats boolean NOT NULL DEFAULT false`,
+  sql`ALTER TABLE compound_config ADD COLUMN IF NOT EXISTS hundred_percent_payout boolean NOT NULL DEFAULT false`,
+  sql`ALTER TABLE compound_config ADD COLUMN IF NOT EXISTS second_rung_floor double precision NOT NULL DEFAULT 1`,
   sql`ALTER TABLE compound_config ALTER COLUMN stop_loss SET DEFAULT 0`,
   sql`ALTER TABLE compound_config ALTER COLUMN take_profit SET DEFAULT 0`,
   /*

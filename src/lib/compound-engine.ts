@@ -37,7 +37,9 @@ import { logEvent } from "@/lib/bot";
 import {
   advanceLadder,
   lossCostAtRung,
+  comparePayoutModes,
   projectLadder,
+  resolveRungStake,
   round2,
   stakeForRung,
   worstCaseLoss,
@@ -63,6 +65,76 @@ export function ladderConfig(config: CompoundConfig): LadderConfig {
     entries: config.entries,
     maxFailedAttempts: config.maxFailedAttempts,
   };
+}
+
+/**
+ * The payout rate a projection should assume, given what this ladder is asking for.
+ *
+ * The table used to project at a hard-coded +20% while the engine demanded
+ * whatever the switches said, so turning on "100% per trade" left the ladder on
+ * screen showing a +20% run — a table describing a bot that no longer existed.
+ * The demand wins when there is one; measured reality wins over both once a rate
+ * has actually been quoted.
+ */
+export function projectionRate(config: CompoundConfig, lastRate: number | null, demandRate = 0): number {
+  // A demand is what the NEXT rung must pay, so it describes the run about to
+  // happen and outranks everything else. A measured rate describes the run that
+  // already happened, and goes stale the moment a switch changes — the table once
+  // kept projecting +20% after the 100% switch was turned on, straight from a
+  // quote taken before it.
+  if (demandRate > 0) return demandRate;
+  if (typeof lastRate === "number" && lastRate > 0) return lastRate;
+  if (config.hundredPercentPayout) return 1;
+  return 0.2;
+}
+
+/**
+ * The payout rate this ladder insists on at a given rung, and why.
+ *
+ * One function, because the desk, the cycle and the preflight all have to agree
+ * about what the bot is asking for. When they disagree, the desk shows one trade
+ * and the engine places another — the same class of bug as the three account
+ * resolvers, and it would have the same fingerprint: a panel confidently
+ * describing something that is not happening.
+ *
+ * Two sources, and the stricter wins:
+ *
+ *   - `hundredPercentPayout` asks for +100%, i.e. $1 -> $2.
+ *   - `secondRungFloor` asks for whatever payout leaves the target for entry 2.
+ *
+ * Both are floors. Neither is a guarantee: if the market cannot quote it, the
+ * rung is refused rather than quietly placed at a worse rate.
+ */
+export function payoutDemand(
+  config: CompoundConfig,
+  input: { stake: number; earned: number },
+): { requiredRate: number; requestedRate: number; reason: string } {
+  const requestedRate = config.hundredPercentPayout ? 1 : 0;
+  const floorDemand = resolveRungStake({
+    wanted: input.stake,
+    payoutRate: null,
+    earned: input.earned,
+    secondRungFloor: config.secondRungFloor,
+  });
+  const requiredRate = Math.max(requestedRate, floorDemand.requiredRate);
+
+  const reason =
+    requestedRate > 0 && floorDemand.requiredRate > requestedRate
+      ? `A +100% payout is not enough to leave $${config.secondRungFloor.toFixed(2)} for entry 2 — ` +
+        `this rung needs +${(floorDemand.requiredRate * 100).toFixed(0)}%.`
+      : requestedRate > 0
+        ? `Set to demand a +100% payout: $${input.stake.toFixed(2)} in must return $${(input.stake * 2).toFixed(2)}.`
+        : floorDemand.requiredRate > 0
+          ? `Entry 1 must leave $${config.secondRungFloor.toFixed(2)} for entry 2, so this rung needs ` +
+            `+${(floorDemand.requiredRate * 100).toFixed(0)}% at $${input.stake.toFixed(2)} ` +
+            `(a typical +20% would leave $${(input.earned + input.stake * 1.2).toFixed(2)}).`
+          : input.earned >= config.secondRungFloor && config.secondRungFloor > 0
+            ? `No payout floor applies — $${input.earned.toFixed(2)} is already banked for entry 2.`
+            : `No payout floor applies — a +${(0.2 * 100).toFixed(0)}% payout on $${input.stake.toFixed(2)} ` +
+              `already returns $${(input.earned + input.stake * 1.2).toFixed(2)}, at or above the ` +
+              `$${config.secondRungFloor.toFixed(2)} entry-2 target.`;
+
+  return { requiredRate, requestedRate, reason };
 }
 
 export type CompoundGate = {
@@ -239,6 +311,21 @@ export async function applyLadderOutcome(profit: number): Promise<void> {
     outcome.kind === "lost" ? Math.min(config.maxFailedAttempts, outcome.failedAttempts) : state.failedAttempts;
 
   let clearedAttempts = failedAttempts;
+  // Rotation bookkeeping. A repeated take-profit banks the run and starts a new
+  // one, so the rung and the run's earned profit both go back to the start — the
+  // profit itself stays in `sessionPnl`, which is what the target is measured
+  // against.
+  let nextEntry = outcome.nextEntry;
+  // `nextEarned` is what the NEXT run starts with, which is not the same as what
+  // this settlement earned: a completed run pays its profit out to the session and
+  // begins the next one at zero. Staking that profit would inflate rung 1 of the
+  // next run — the regression the "a completed run resets the stake" assertion
+  // caught here.
+  let nextEarned = outcome.kind === "won" && !outcome.runComplete ? outcome.earned : 0;
+  // Set when the take-profit fired and the ladder is rotating rather than
+  // stopping. The baseline below depends on it, so it is a named flag and not an
+  // expression repeated in two places.
+  let rotated = false;
   if (outcome.kind === "won" && outcome.runComplete) {
     runsCompleted += 1;
     // A finished run proves the ladder can complete, so the attempt allowance is
@@ -263,8 +350,36 @@ export async function applyLadderOutcome(profit: number): Promise<void> {
       running = false;
       stopReason = `Stop-loss hit (${sessionPnl.toFixed(2)} this session, ${movedSinceStart.toFixed(2)} since start)`;
     } else if (config.takeProfit > 0 && movedSinceStart >= config.takeProfit) {
-      running = false;
-      stopReason = `Take-profit hit (${sessionPnl.toFixed(2)} this session, ${movedSinceStart.toFixed(2)} since start)`;
+      if (config.takeProfitRepeats) {
+        // Bank the target and keep rotating.
+        //
+        // The take-profit is CONFIRMED here — it fired, and the log says so — but
+        // it no longer ends the session. Three things happen at once and each is
+        // load-bearing:
+        //
+        //   pnlBaseline moves to the current session P&L, so the target is
+        //     measured again from here. Without this the next cycle sees the same
+        //     +$N still above the limit and refuses forever, which is exactly the
+        //     bug that made "resume" a no-op.
+        //   the attempt budget clears, because a run that reached the target
+        //     proved the ladder can complete — the budget is about a losing
+        //     streak, not a lifetime total.
+        //   the rung returns to 1 at the principal, which is what "rotate"
+        //     means: the next run starts clean, not halfway up.
+        clearedAttempts = 0;
+        nextEntry = 1;
+        nextEarned = 0;
+        rotated = true;
+        await logEvent(
+          "success",
+          `Take-profit hit — +$${movedSinceStart.toFixed(2)} since start, banked. ` +
+            `Rotating: entry 1 at $${config.principal.toFixed(2)}, attempt budget cleared.`,
+          { strategy: COMPOUND_STRATEGY },
+        );
+      } else {
+        running = false;
+        stopReason = `Take-profit hit (${sessionPnl.toFixed(2)} this session, ${movedSinceStart.toFixed(2)} since start)`;
+      }
     } else if (outcome.kind === "lost" && outcome.exhausted) {
       // Terminal, and named as such: the operator must not read this as a
       // cooldown that will clear itself.
@@ -278,14 +393,19 @@ export async function applyLadderOutcome(profit: number): Promise<void> {
   await db
     .update(compoundRuntime)
     .set({
-      entry: outcome.nextEntry,
-      earned: outcome.kind === "won" ? outcome.earned : 0,
-      nextStake: outcome.nextStake,
+      entry: nextEntry,
+      earned: nextEarned,
+      // Re-derived from the rung we are actually starting, so a rotation resets
+      // the stake too instead of leaving the grown one for entry 1.
+      nextStake: stakeForRung(config.principal, nextEarned),
       failedAttempts: clearedAttempts,
       runsCompleted,
       sessionPnl,
       running,
       stopReason,
+      // The target the session is measured from. Quietly left alone here, a
+      // repeating take-profit would re-fire on the very next settlement.
+      pnlBaseline: rotated ? sessionPnl : (state.pnlBaseline ?? 0),
       lastError: outcome.kind === "lost" ? `Rung lost — reset to principal ($${config.principal.toFixed(2)})` : null,
       updatedAt: new Date(),
     })
@@ -335,7 +455,7 @@ export async function runCompoundCycle(trigger: "auto" | "manual"): Promise<Comp
     entry: state.entry,
     stake: stakeForRung(config.principal, state.earned),
     placed: null,
-    projection: projectLadder(ladderConfig(config), 0.2),
+    projection: projectLadder(ladderConfig(config), projectionRate(config, null)),
     worstCase: worstCaseLoss(ladderConfig(config)),
     lossCost: config.principal,
   });
@@ -391,13 +511,16 @@ export async function runCompoundCycle(trigger: "auto" | "manual"): Promise<Comp
       entry: fresh.entry,
       stake: gate.stake,
       placed: null,
-      projection: projectLadder(ladderConfig(config), 0.2),
+      projection: projectLadder(ladderConfig(config), projectionRate(config, null)),
       worstCase: worstCaseLoss(ladderConfig(config)),
       lossCost: lossCostAtRung(config.principal, fresh.earned),
     };
   }
 
   const { runTouchCycle } = await import("@/lib/touch-bot");
+  // What this rung must pay, decided once for the desk, the cycle and the
+  // preflight. Zero when neither switch applies, which is the old behaviour.
+  const demand = payoutDemand(config, { stake: gate.stake, earned: fresh.earned });
   const result = await runTouchCycle({
     symbol: config.symbol,
     // The whole point of the second bot: this stake is the compounded rung, not
@@ -409,6 +532,10 @@ export async function runCompoundCycle(trigger: "auto" | "manual"): Promise<Comp
       minClearance: config.minClearance,
       minWinProbability: config.minWinProbability,
       barrierPolicy: config.barrierPolicy as "nearest" | "best-ev",
+      // The ladder's payout switch and its sub-$1 rule both land here. A quote
+      // below this is not a candidate, so the rung is refused rather than filled
+      // at a rate the ladder was not planning on.
+      minPayoutRate: demand.requiredRate,
     },
     account:
       gate.mode !== "paper" && activeAccount
@@ -433,6 +560,27 @@ export async function runCompoundCycle(trigger: "auto" | "manual"): Promise<Comp
         }
       : result.decision;
 
+  // What the +100% switch costs, measured against the trade the ladder would
+  // otherwise take at this instant.
+  //
+  // `result.bestQuote` is the highest-clearance quote among everything Deriv
+  // priced, chosen without reference to the payout demand — which is precisely
+  // the "coarse barrier, +20% payout" trade the compounding mode runs. The
+  // decision's plan is what the demand produced. Comparing those two is a real
+  // comparison of two contracts at one market state, not two settings.
+  const best = result.bestQuote;
+  const payoutComparison =
+    best && decision.action === "trade" && decision.plan
+      ? comparePayoutModes({
+          principal: config.principal,
+          entries: config.entries,
+          compoundingProbability: Math.min(1, Math.max(0, best.clearance + best.breakEven)),
+          compoundingPayoutRate: best.payoutRate,
+          hundredPercentProbability: decision.plan.modelledProbability,
+          hundredPercentPayoutRate: decision.plan.payoutRate,
+        })
+      : null;
+
   if (decision.action !== "trade" || !decision.plan) {
     await db
       .update(compoundRuntime)
@@ -449,6 +597,7 @@ export async function runCompoundCycle(trigger: "auto" | "manual"): Promise<Comp
           reason: decision.reason,
           spot: result.spot,
           ladder: result.ladder,
+          payoutComparison,
         },
         updatedAt: new Date(),
       })
@@ -460,7 +609,7 @@ export async function runCompoundCycle(trigger: "auto" | "manual"): Promise<Comp
       entry: fresh.entry,
       stake: gate.stake,
       placed: null,
-      projection: projectLadder(ladderConfig(config), 0.2),
+      projection: projectLadder(ladderConfig(config), projectionRate(config, null)),
       worstCase: worstCaseLoss(ladderConfig(config)),
       lossCost: lossCostAtRung(config.principal, fresh.earned),
     };
@@ -520,6 +669,9 @@ export async function runCompoundCycle(trigger: "auto" | "manual"): Promise<Comp
         contractType: plan.contractType,
         contractId: executed?.contractId ?? null,
         expiresAt: expiresAt.toISOString(),
+        payoutRate: plan.payoutRate,
+        requiredPayoutRate: demand.requiredRate,
+        payoutComparison,
       },
       updatedAt: new Date(),
     })
@@ -673,6 +825,9 @@ export async function updateCompoundConfig(patch: Partial<CompoundConfig>): Prom
     // run died at entry 14 with nothing on screen explaining it.
     ["stopLoss", 0, 100000],
     ["takeProfit", 0, 100000],
+    // 0 switches the rule off; the ceiling is generous because a principal under
+    // $1.00 legitimately needs a large percentage to reach a $1.00 second rung.
+    ["secondRungFloor", 0, 100],
   ];
   for (const [key, min, max] of numeric) {
     const value = patch[key];
@@ -687,6 +842,12 @@ export async function updateCompoundConfig(patch: Partial<CompoundConfig>): Prom
   // this only gives the operator the switch. The API route refuses to arm unless
   // a real (non-virtual) account is connected.
   if (typeof patch.liveArmed === "boolean") clean.liveArmed = patch.liveArmed;
+  // The two payout switches. Accepted from the same panel as everything else, and
+  // deliberately not gated on `running`: a switch that cannot be changed while the
+  // ladder runs is a switch that has to be set correctly in advance, which is the
+  // problem this whole panel was supposed to stop having.
+  if (typeof patch.takeProfitRepeats === "boolean") clean.takeProfitRepeats = patch.takeProfitRepeats;
+  if (typeof patch.hundredPercentPayout === "boolean") clean.hundredPercentPayout = patch.hundredPercentPayout;
   if (typeof patch.symbol === "string" && /^[A-Z0-9_]{2,20}$/.test(patch.symbol)) clean.symbol = patch.symbol;
   if (patch.barrierPolicy === "nearest" || patch.barrierPolicy === "best-ev") clean.barrierPolicy = patch.barrierPolicy;
   if (patch.activeAccountId === null || typeof patch.activeAccountId === "number") clean.activeAccountId = patch.activeAccountId;
@@ -778,6 +939,20 @@ export type CompoundDesk = {
   worstCase: number;
   /** The stake on the leg currently open, if any. Zero otherwise. */
   openRisk: number;
+  /**
+   * What the next rung insists Deriv must pay, and why.
+   *
+   * On the payload rather than recomputed in the component, because the desk, the
+   * cycle and the preflight must not be able to disagree about the trade the
+   * ladder is asking for.
+   */
+  payoutDemand: { requiredRate: number; requestedRate: number; reason: string };
+  /**
+   * The two payout policies measured at the last quote, so the desk can show what
+   * the +100% switch actually costs in win probability. Null until a cycle has
+   * priced something.
+   */
+  payoutComparison: ReturnType<typeof comparePayoutModes> | null;
   serverTime: string;
 };
 
@@ -817,7 +992,13 @@ export async function getCompoundDeskState(): Promise<CompoundDesk> {
 
   const lastRate =
     (state.lastDecision as { payoutRate?: number } | null)?.payoutRate ?? null;
+  const lastComparison =
+    (state.lastDecision as { payoutComparison?: ReturnType<typeof comparePayoutModes> } | null)?.payoutComparison ?? null;
   const ladder = ladderConfig(config);
+  const demandForDesk = payoutDemand(config, {
+    stake: stakeForRung(config.principal, state.earned),
+    earned: state.earned,
+  });
   const openLeg = await openCompoundLeg();
   const openStake = openLeg && openLeg.status === "open" ? openLeg.stake : 0;
 
@@ -837,13 +1018,15 @@ export async function getCompoundDeskState(): Promise<CompoundDesk> {
     activeAccountId,
     legs: await recentCompoundLegs(),
     openLeg,
-    projection: projectLadder(ladder, typeof lastRate === "number" && lastRate > 0 ? lastRate : 0.2),
+    projection: projectLadder(ladder, projectionRate(config, lastRate, demandForDesk.requiredRate)),
     lossCost: config.principal,
     remainingRisk: round2(
       config.principal * Math.max(0, config.maxFailedAttempts - state.failedAttempts) + openStake,
     ),
     worstCase: worstCaseLoss(ladder),
     openRisk: round2(openStake),
+    payoutDemand: demandForDesk,
+    payoutComparison: lastComparison,
     serverTime: new Date().toISOString(),
   };
 }

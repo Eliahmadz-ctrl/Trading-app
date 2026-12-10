@@ -154,6 +154,19 @@ export type TouchBotConfig = {
   minWinProbability: number;
   /** Which qualifying barrier to buy. Defaults to the nearest. */
   barrierPolicy: TouchBarrierPolicy;
+  /**
+   * The smallest payout rate this cycle will accept, as a fraction (1 = +100%).
+   *
+   * 0 means "any payout the venue quotes", which is the behaviour every caller
+   * had before this existed: the ladder compounded at whatever rate Deriv
+   * happened to give at the nearest qualifying coarse barrier. The ladder's
+   * 100%-per-trade switch and its sub-$1 second-rung floor both express
+   * themselves here rather than as a special case in the barrier maths.
+   *
+   * It is a floor, not a target: a rung that cannot be quoted above it is
+   * refused, and the refusal names the rate it needed.
+   */
+  minPayoutRate: number;
 };
 
 export const DEFAULT_TOUCH_BOT: TouchBotConfig = {
@@ -164,6 +177,7 @@ export const DEFAULT_TOUCH_BOT: TouchBotConfig = {
   allowNoTouch: true,
   minWinProbability: 0.5,
   barrierPolicy: "nearest",
+  minPayoutRate: 0,
 };
 
 /**
@@ -235,6 +249,12 @@ export function chooseTouchTrade(input: {
     const pTouch = touchProbability(distanceRatio, vol.perSecond, horizonSeconds);
     if (pTouch === null) continue;
     const modelledProbability = quote.side === "touch" ? pTouch : 1 - pTouch;
+
+    // A demanded payout is a search instruction, not a second ranking rule: when
+    // the caller insists on a +100% payout, quotes that pay less are not
+    // candidates at all. Without this, the nearest-barrier policy would happily
+    // return the +20% rung and report a request it never attempted to satisfy.
+    if (config.minPayoutRate > 0 && quote.payoutRate + 1e-9 < config.minPayoutRate) continue;
 
     if (modelledProbability < config.minWinProbability) continue;
 
@@ -401,6 +421,17 @@ export function chooseQuoteLadder(input: {
   horizonSeconds: number;
   /** Reference payout rate, only used to place the ladder. Defaults to +20%. */
   payoutRate?: number;
+  /**
+   * The payout the caller has demanded (0 or 1 for "+100%"), when it has.
+   *
+   * The ladder's two new switches ask for a specific payout, and the ladder is
+   * placed around the crossover implied by the rate it is ASKING FOR. Leaving the
+   * placement at the +20% default made the bot quote the wrong band entirely: it
+   * searched for coarse barriers that clear a 83% break-even and then rejected
+   * every one of them for paying less than 100%. The quote band has to follow the
+   * demand, or the demand can never be met.
+   */
+  minPayoutRate?: number;
   maxRungs?: number;
 }): {
   side: TouchSide | null;
@@ -411,8 +442,9 @@ export function chooseQuoteLadder(input: {
   breakEvenDistancePct: { touch: number; notouch: number };
   reason: string;
 } {
-  const breakEven = 1 / (1 + (input.payoutRate ?? 0.2));
-  const report = touchBreakEvenReport(input.vol, input.horizonSeconds, input.payoutRate ?? 0.2);
+  const referenceRate = Math.max(input.payoutRate ?? 0.2, input.minPayoutRate ?? 0);
+  const breakEven = 1 / (1 + referenceRate);
+  const report = touchBreakEvenReport(input.vol, input.horizonSeconds, referenceRate);
   const touchPct = report.touchDistancePct;
   const notouchPct = report.notouchDistancePct;
 
@@ -742,6 +774,10 @@ export async function runTouchCycle(input: {
       decimals,
       vol,
       horizonSeconds: input.durationMinutes * 60,
+      // Placed around the rate the caller demands, so a +100% request quotes the
+      // near barriers that can actually pay it instead of the coarse ones that
+      // never will.
+      minPayoutRate: input.config?.minPayoutRate ?? 0,
     });
     const quotes = await quoteTouchLadder({
       symbol: input.symbol,
