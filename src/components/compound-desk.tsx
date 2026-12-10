@@ -502,7 +502,9 @@ export function CompoundDesk({
           <div className="rounded-2xl border border-white/8 bg-ink-850/50 p-4">
             <div className="flex items-baseline justify-between">
               <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">Ladder settings</p>
-              {running && <span className="text-[9.5px] text-amber-200">stop to edit</span>}
+              <span className="text-[9.5px] text-slate-600">
+                {running ? "saves apply to the next entry" : "editable"}
+              </span>
             </div>
             <div className="mt-2 grid grid-cols-2 gap-1.5">
               {([
@@ -522,7 +524,7 @@ export function CompoundDesk({
                     min={min}
                     max={max}
                     step={step}
-                    disabled={running || busy !== null}
+                    disabled={busy !== null}
                     value={form[key] ?? (config[key] as number)}
                     onChange={(e) =>
                       setForm((prev) => ({ ...prev, [key]: e.target.value === "" ? undefined : Number(e.target.value) }))
@@ -549,7 +551,7 @@ export function CompoundDesk({
                   if (saved) setForm({});
                 });
               }}
-              disabled={running || busy !== null || Object.keys(form).length === 0}
+              disabled={busy !== null || Object.keys(form).length === 0}
               className="btn btn-primary mt-2.5 w-full !py-1.5 text-[11px]"
             >
               {busy === "config" ? "Saving…" : "Save settings"}
@@ -558,6 +560,12 @@ export function CompoundDesk({
               Changing the principal resizes every rung: the ladder always starts at the principal and its worst case
               is principal × failed attempts.
             </p>
+            {running && Object.keys(form).length > 0 && (
+              <p className="mt-2 rounded-lg bg-lime/[0.06] px-2 py-1.5 text-[9.5px] leading-relaxed text-emerald-200">
+                Saving now re-sizes the next entry from the rung it has reached, and applies to the entry after that.
+                Nothing already placed is changed — an open contract is a contract.
+              </p>
+            )}
             {/* The invisible rail that stopped the ladder at entry 14. Named here,
                 with the arithmetic, because it looked exactly like the bot refusing
                 to trade for no reason. */}
