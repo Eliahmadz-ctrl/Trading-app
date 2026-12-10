@@ -91,7 +91,40 @@ export async function POST(request: Request) {
       }
       case "config": {
         const patch = (body.config ?? {}) as Record<string, unknown>;
-        await updateCompoundConfig(patch);
+        // Arming is a real-money interlock, so it is checked here rather than
+        // trusted from the client. Every other knob is a number or a string that
+        // the engine clamps; this one decides whether a funded order may exist at
+        // all, and a demo account can never satisfy it. Without this an operator
+        // could set `liveArmed: true` against DOT… and the desk would show an
+        // ARMED badge over an account that cannot trade live.
+        if (patch.liveArmed === true) {
+          const desk = await getCompoundDeskState();
+          const target =
+            desk.accounts.find((a) => a.id === (patch.activeAccountId ?? desk.activeAccountId)) ??
+            desk.accounts.find((a) => a.status === "connected") ??
+            null;
+          if (!target) {
+            return NextResponse.json(
+              {
+                ok: false,
+                error: "Connect a Deriv account before arming — there is nothing to fund the ladder with.",
+              },
+              { status: 400 },
+            );
+          }
+          // Deriv marks demo accounts `demo`; anything else (real/funded) is a
+          // live-money login.
+          if (target.accountType === "demo") {
+            return NextResponse.json(
+              {
+                ok: false,
+                error: `Arming needs a real account. ${target.loginId} is a demo account, so there is nothing for the arming step to unlock.`,
+              },
+              { status: 400 },
+            );
+          }
+        }
+        await updateCompoundConfig(patch as Parameters<typeof updateCompoundConfig>[0]);
         return NextResponse.json({ ok: true, desk: await getCompoundDeskState() });
       }
       case "preflight": {

@@ -39,6 +39,7 @@ async function main() {
     evaluateCompoundGate,
     getCompoundDeskState,
     resetCompoundSession,
+    updateCompoundConfig,
     COMPOUND_STRATEGY,
     ladderConfig,
   } = await import("../src/lib/compound-engine");
@@ -219,7 +220,6 @@ async function main() {
           raising the principal left the desk and the measurement quoting the old
           rung even though the gate sized the order correctly. */
   await wipe();
-  const { updateCompoundConfig } = await import("../src/lib/compound-engine");
   await updateCompoundConfig({ principal: 2.5 });
   let after = await ensureCompoundRows();
   ok("a new principal resizes the next stake", after.state.nextStake === 2.5);
@@ -286,6 +286,23 @@ async function main() {
   check("the projection has one rung per entry", desk.projection.length, config.entries);
   ok("the projection compounds upwards", desk.projection.at(-1)!.stake > desk.projection[0].stake);
   check("the projection starts at the principal", desk.projection[0].stake, config.principal);
+
+  /* 13. Arming is writable and survives a round-trip. */
+  //
+  // The live gate has always demanded `config.liveArmed`, but `updateCompoundConfig`
+  // wrote a whitelist of columns that did not include it — so the flag could be set
+  // only by editing the database by hand, and the live mode was unreachable through
+  // the product. This asserts the switch is now part of the config surface.
+  await updateCompoundConfig({ liveArmed: true } as never);
+  {
+    const { config: armed } = await ensureCompoundRows();
+    ok("arming can be switched on through the config writer", armed.liveArmed === true);
+  }
+  await updateCompoundConfig({ liveArmed: false } as never);
+  {
+    const { config: disarmed } = await ensureCompoundRows();
+    ok("arming can be switched back off", disarmed.liveArmed === false);
+  }
 
   await wipe();
   await db.delete(trades).where(eq(trades.strategy, COMPOUND_STRATEGY)).execute?.();

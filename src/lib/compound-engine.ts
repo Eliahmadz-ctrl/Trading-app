@@ -661,6 +661,12 @@ export async function updateCompoundConfig(patch: Partial<CompoundConfig>): Prom
     }
   }
   if (typeof patch.autoTrade === "boolean") clean.autoTrade = patch.autoTrade;
+  // Arming is writable from here, like every other knob. It was not, so the
+  // ladder's `mode === "live"` guard could never be satisfied: the gate demanded
+  // `liveArmed` and nothing in the product could set it. The guard still stands —
+  // this only gives the operator the switch. The API route refuses to arm unless
+  // a real (non-virtual) account is connected.
+  if (typeof patch.liveArmed === "boolean") clean.liveArmed = patch.liveArmed;
   if (typeof patch.symbol === "string" && /^[A-Z0-9_]{2,20}$/.test(patch.symbol)) clean.symbol = patch.symbol;
   if (patch.barrierPolicy === "nearest" || patch.barrierPolicy === "best-ev") clean.barrierPolicy = patch.barrierPolicy;
   if (patch.activeAccountId === null || typeof patch.activeAccountId === "number") clean.activeAccountId = patch.activeAccountId;

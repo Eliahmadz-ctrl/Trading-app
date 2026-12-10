@@ -206,6 +206,8 @@ export function CompoundDesk({
   const attemptsLeft = Math.max(0, config.maxFailedAttempts - state.failedAttempts);
   const rungStake = state.nextStake ?? config.principal;
   const activeAccount = desk.accounts.find((a) => a.id === desk.activeAccountId) ?? null;
+  const hasLive = desk.accounts.some((a) => a.accountType !== "demo");
+  const hasDemo = desk.accounts.some((a) => a.accountType === "demo");
   const accountReady =
     activeAccount !== null &&
     activeAccount.status === "connected" &&
@@ -476,6 +478,20 @@ export function CompoundDesk({
             {preflightError && (
               <p className="mt-2 rounded-lg bg-fall/8 px-2 py-1.5 text-[10.5px] text-rose-200">{preflightError}</p>
             )}
+            <div className="mt-2.5">
+              <ToggleRow
+                label={config.liveArmed ? "Live arming — ARMED" : "Live arming"}
+                hint={
+                  hasLive
+                    ? "Required before a real-money leg can be placed"
+                    : hasDemo
+                      ? "Demo account only — arming needs a real login"
+                      : "Connect an account on the terminal first"
+                }
+                checked={config.liveArmed}
+                onChange={(next) => void call("config", { liveArmed: next })}
+              />
+            </div>
             {preflight && (
               <div
                 className={`mt-2 rounded-lg px-2.5 py-2 ${
@@ -685,6 +701,20 @@ export function CompoundDesk({
             </table>
           </div>
         )}
+      </div>
+
+      {/* honesty footer — arming a ladder is the point at which this stops being a demo */}
+      <div className="mt-3 rounded-xl border border-amber-300/20 bg-amber-300/[0.04] p-4">
+        <p className="text-[11.5px] font-semibold text-amber-200">What arming does and does not mean</p>
+        <p className="mt-1 text-[11px] leading-relaxed text-amber-200/75">
+          Arming removes a lock; it does not create an edge. Compounding multiplies whatever the underlying win rate
+          is, so a run of wins builds a stake that one loss gives back in full — the demo record has a six-win run
+          (+$406.31) erased by a single $522.45 loss at rung 12. The bracket that matters is the rung count: at{" "}
+          {config.entries} entries a rung can reach roughly $
+          {(config.principal * Math.pow(1.2, Math.max(0, config.entries - 1))).toFixed(0)}, because that is the stake
+          the ladder will ask for when it gets there. Set the entry count to the largest single trade you would accept
+          losing, and set it before a funded run, not during one.
+        </p>
       </div>
     </section>
   );
