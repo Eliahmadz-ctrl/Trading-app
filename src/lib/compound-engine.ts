@@ -103,8 +103,16 @@ export function evaluateCompoundGate(
   }
 
   if (opts.openLegs > 0) return deny("A ladder leg is still open");
-  if (state.sessionPnl <= -Math.abs(config.stopLoss)) return deny("Session stop-loss reached");
-  if (state.sessionPnl >= Math.abs(config.takeProfit)) return deny("Session take-profit reached");
+  // The money stops measure movement since the operator last started or resumed,
+  // not a lifetime total. Judging the lifetime total is what made resuming
+  // useless: the P&L that tripped the stop was still there, so the next cycle
+  // refused for the identical reason and the only escape was a full reset.
+  //
+  // 0 is OFF, not "already hit" — treating a zero stop as an absolute limit would
+  // refuse every trade under the default.
+  const moved = round2(state.sessionPnl - (state.pnlBaseline ?? 0));
+  if (config.stopLoss > 0 && moved <= -config.stopLoss) return deny("Session stop-loss reached");
+  if (config.takeProfit > 0 && moved >= config.takeProfit) return deny("Session take-profit reached");
   if (state.lastTradeAt && opts.now - new Date(state.lastTradeAt).getTime() < config.cooldownSeconds * 1000) {
     const left = Math.ceil((config.cooldownSeconds * 1000 - (opts.now - new Date(state.lastTradeAt).getTime())) / 1000);
     return deny(`Cooldown ${left}s`);
@@ -250,12 +258,13 @@ export async function applyLadderOutcome(profit: number): Promise<void> {
   }
 
   if (running) {
-    if (sessionPnl <= -Math.abs(config.stopLoss)) {
+    const movedSinceStart = round2(sessionPnl - (state.pnlBaseline ?? 0));
+    if (config.stopLoss > 0 && movedSinceStart <= -config.stopLoss) {
       running = false;
-      stopReason = `Stop-loss hit ($${sessionPnl.toFixed(2)})`;
-    } else if (sessionPnl >= Math.abs(config.takeProfit)) {
+      stopReason = `Stop-loss hit (${sessionPnl.toFixed(2)} this session, ${movedSinceStart.toFixed(2)} since start)`;
+    } else if (config.takeProfit > 0 && movedSinceStart >= config.takeProfit) {
       running = false;
-      stopReason = `Take-profit hit ($${sessionPnl.toFixed(2)})`;
+      stopReason = `Take-profit hit (${sessionPnl.toFixed(2)} this session, ${movedSinceStart.toFixed(2)} since start)`;
     } else if (outcome.kind === "lost" && outcome.exhausted) {
       // Terminal, and named as such: the operator must not read this as a
       // cooldown that will clear itself.
@@ -543,11 +552,45 @@ export async function runCompoundCycle(trigger: "auto" | "manual"): Promise<Comp
 /* Controls                                                            */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Start — or RESUME — the ladder.
+ *
+ * Resuming used to do nothing. `running` flipped to true but the session P&L that
+ * had tripped the take-profit stayed exactly where it was, so the next cycle
+ * refused for the same reason and stopped again. Pressing Start appeared to work
+ * and no trade ever followed; only Reset, which throws the run away and returns
+ * to entry 1, could get the ladder moving.
+ *
+ * So a start acknowledges the stop that halted it, by marking the session to the
+ * current P&L. That is not double counting: the stop watches movement *since it
+ * was acknowledged*, and every settled leg still adds to `sessionPnl` for the
+ * lifetime figures. The same applies to an exhausted attempt budget being
+ * re-armed, and to the run counters when the ladder is starting fresh.
+ */
 export async function startCompoundBot(mode: "paper" | "demo" | "live" = "paper"): Promise<CompoundRuntime> {
-  await ensureCompoundRows();
+  const { config, state } = await ensureCompoundRows();
+
+  // Whatever tripped the stop, acknowledge it. Without this the identical
+  // condition is still true on the next cycle and the ladder is dead on arrival.
+  const stopLossTripped = config.stopLoss > 0 && state.sessionPnl <= -config.stopLoss;
+  const takeProfitTripped = config.takeProfit > 0 && state.sessionPnl >= config.takeProfit;
+  const budgetSpent = state.failedAttempts >= config.maxFailedAttempts;
+
   const [row] = await db
     .update(compoundRuntime)
-    .set({ running: true, engineMode: mode, startedAt: new Date(), stopReason: null, lastError: null, updatedAt: new Date() })
+    .set({
+      running: true,
+      engineMode: mode,
+      startedAt: new Date(),
+      stopReason: null,
+      lastError: null,
+      // Re-arm the allowance the operator is implicitly asking for.
+      failedAttempts: budgetSpent ? 0 : state.failedAttempts,
+      // Acknowledge the money stop by moving the baseline to here. The run
+      // continues from the rung it reached; nothing is thrown away.
+      pnlBaseline: stopLossTripped || takeProfitTripped ? state.sessionPnl : state.pnlBaseline,
+      updatedAt: new Date(),
+    })
     .where(eq(compoundRuntime.id, 1))
     .returning();
   await logEvent("info", `Compound ladder started in ${mode.toUpperCase()} mode`, { strategy: COMPOUND_STRATEGY });
@@ -581,6 +624,7 @@ export async function resetCompoundSession(): Promise<void> {
       failedAttempts: 0,
       runsCompleted: 0,
       sessionPnl: 0,
+      pnlBaseline: 0,
       tradesCount: 0,
       stopReason: null,
       lastError: null,
@@ -603,8 +647,12 @@ export async function updateCompoundConfig(patch: Partial<CompoundConfig>): Prom
     ["minClearance", 0, 0.5],
     ["minWinProbability", 0.3, 0.99],
     ["cooldownSeconds", 0, 3600],
-    ["stopLoss", 1, 100000],
-    ["takeProfit", 1, 100000],
+    // The money stops are settable and 0 now means OFF rather than "instantly
+    // hit". They were already accepted here but had no control anywhere in the
+    // desk, so the $10 default was both invisible and unchangeable — the reason a
+    // run died at entry 14 with nothing on screen explaining it.
+    ["stopLoss", 0, 100000],
+    ["takeProfit", 0, 100000],
   ];
   for (const [key, min, max] of numeric) {
     const value = patch[key];
@@ -613,6 +661,7 @@ export async function updateCompoundConfig(patch: Partial<CompoundConfig>): Prom
     }
   }
   if (typeof patch.autoTrade === "boolean") clean.autoTrade = patch.autoTrade;
+  if (typeof patch.symbol === "string" && /^[A-Z0-9_]{2,20}$/.test(patch.symbol)) clean.symbol = patch.symbol;
   if (patch.barrierPolicy === "nearest" || patch.barrierPolicy === "best-ev") clean.barrierPolicy = patch.barrierPolicy;
   if (patch.activeAccountId === null || typeof patch.activeAccountId === "number") clean.activeAccountId = patch.activeAccountId;
   if (Object.keys(clean).length === 0) {

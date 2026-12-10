@@ -216,8 +216,8 @@ const STATEMENTS = [
     barrier_policy text NOT NULL DEFAULT 'nearest',
     auto_trade boolean NOT NULL DEFAULT true,
     cooldown_seconds integer NOT NULL DEFAULT 120,
-    stop_loss double precision NOT NULL DEFAULT 10,
-    take_profit double precision NOT NULL DEFAULT 10,
+    stop_loss double precision NOT NULL DEFAULT 0,
+    take_profit double precision NOT NULL DEFAULT 0,
     live_armed boolean NOT NULL DEFAULT false,
     active_account_id integer,
     updated_at timestamptz NOT NULL DEFAULT now()
@@ -234,6 +234,7 @@ const STATEMENTS = [
     failed_attempts integer NOT NULL DEFAULT 0,
     runs_completed integer NOT NULL DEFAULT 0,
     session_pnl double precision NOT NULL DEFAULT 0,
+    pnl_baseline double precision NOT NULL DEFAULT 0,
     trades_count integer NOT NULL DEFAULT 0,
     day_key text NOT NULL DEFAULT '',
     last_trade_at timestamptz,
@@ -242,6 +243,12 @@ const STATEMENTS = [
     last_decision jsonb,
     updated_at timestamptz NOT NULL DEFAULT now()
   )`,
+  // Migrations for databases that predate a column. `CREATE TABLE IF NOT EXISTS`
+  // does not add columns to an existing table, so every later addition needs its
+  // own statement or production silently keeps the old shape.
+  sql`ALTER TABLE compound_runtime ADD COLUMN IF NOT EXISTS pnl_baseline double precision NOT NULL DEFAULT 0`,
+  sql`ALTER TABLE compound_config ALTER COLUMN stop_loss SET DEFAULT 0`,
+  sql`ALTER TABLE compound_config ALTER COLUMN take_profit SET DEFAULT 0`,
   sql`CREATE TABLE IF NOT EXISTS oauth_tokens (
     id serial PRIMARY KEY,
     client_id text NOT NULL,

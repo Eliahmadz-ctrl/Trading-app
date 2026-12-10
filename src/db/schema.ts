@@ -247,9 +247,21 @@ export const compoundConfig = pgTable("compound_config", {
   barrierPolicy: text("barrier_policy").notNull().default("nearest"),
   autoTrade: boolean("auto_trade").notNull().default(true),
   cooldownSeconds: integer("cooldown_seconds").notNull().default(120),
-  /** Hard money stop, independent of the attempt budget. */
-  stopLoss: doublePrecision("stop_loss").notNull().default(10),
-  takeProfit: doublePrecision("take_profit").notNull().default(10),
+  /**
+   * Optional money stops. `0` means OFF, not "instantly hit".
+   *
+   * These used to default to a hidden $10 each, and the take-profit was the real
+   * ceiling on a run: at a $1.00 principal with 20% compound profit, cumulative
+   * gain passes $10 on entry 14, so the ladder silently stopped there no matter
+   * how many entries were configured. Nothing on the desk showed the number, so
+   * "the bot only trades to the 13th entry" looked like a bug in the ladder when
+   * it was an invisible $10 rail.
+   *
+   * They default to off because the attempt budget is already a hard, stated cap
+   * (principal x maxFailedAttempts). A second invisible one only caused surprise.
+   */
+  stopLoss: doublePrecision("stop_loss").notNull().default(0),
+  takeProfit: doublePrecision("take_profit").notNull().default(0),
   liveArmed: boolean("live_armed").notNull().default(false),
   activeAccountId: integer("active_account_id"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -281,6 +293,16 @@ export const compoundRuntime = pgTable("compound_runtime", {
   /** Completed runs. */
   runsCompleted: integer("runs_completed").notNull().default(0),
   sessionPnl: doublePrecision("session_pnl").notNull().default(0),
+  /**
+   * The session P&L when the ladder was last started or resumed.
+   *
+   * The money stops must be evaluated against movement *since the operator last
+   * acknowledged them*, not against a lifetime total. Without this, resuming after
+   * a take-profit did nothing: `running` went true, the total was still over the
+   * limit, and the next cycle refused for the same reason — so only a full reset
+   * could restart trading, which throws away the run.
+   */
+  pnlBaseline: doublePrecision("pnl_baseline").notNull().default(0),
   tradesCount: integer("trades_count").notNull().default(0),
   dayKey: text("day_key").notNull().default(""),
   lastTradeAt: timestamp("last_trade_at", { withTimezone: true }),

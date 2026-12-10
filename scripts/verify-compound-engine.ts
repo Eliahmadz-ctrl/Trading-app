@@ -46,10 +46,13 @@ async function main() {
 
   const wipe = async () => {
     await db.delete(trades).where(eq(trades.strategy, COMPOUND_STRATEGY)).execute?.();
-    await db.update(compoundConfig).set({ principal: 1, entries: 6, maxFailedAttempts: 3, stopLoss: 10, takeProfit: 10, cooldownSeconds: 0 }).where(eq(compoundConfig.id, 1));
+    // Every knob, including the money stops: a leftover `takeProfit` from an
+    // earlier section silently stopped later ladders and made the suite pass or
+    // fail depending on section order.
+    await db.update(compoundConfig).set({ principal: 1, entries: 6, maxFailedAttempts: 3, stopLoss: 0, takeProfit: 0, cooldownSeconds: 0 }).where(eq(compoundConfig.id, 1));
     await db.update(compoundRuntime).set({
       running: true, engineMode: "paper", entry: 1, earned: 0, nextStake: 1,
-      failedAttempts: 0, runsCompleted: 0, sessionPnl: 0, tradesCount: 0,
+      failedAttempts: 0, runsCompleted: 0, sessionPnl: 0, pnlBaseline: 0, tradesCount: 0,
       stopReason: null, lastTradeAt: null, lastError: null,
     }).where(eq(compoundRuntime.id, 1));
   };
@@ -90,7 +93,9 @@ async function main() {
   check("a loss at a grown rung costs the principal, no more", state.sessionPnl, -1);
   check("the loss does not stop the ladder early", state.running, true);
 
-  /* 5. The attempt budget is terminal. */
+  /* 5. The attempt budget is terminal. Stops are off for this section so the only
+        thing that can stop the ladder is the budget itself. */
+  await db.update(compoundConfig).set({ stopLoss: 0, takeProfit: 0 }).where(eq(compoundConfig.id, 1));
   await applyLadderOutcome(-1);
   await applyLadderOutcome(-1);
   ({ config, state } = await ensureCompoundRows());
@@ -225,6 +230,57 @@ async function main() {
   await updateCompoundConfig({ principal: 1 });
   after = await ensureCompoundRows();
   ok("lowering the principal resizes the stake down too", after.state.nextStake === 1 + after.state.earned);
+
+  /* 11c. Resume must actually resume.
+          Regression, reported from production: a take-profit stop could NOT be
+          cleared by pressing Start. `running` went true, the session P&L was still
+          over the limit, and the very next cycle refused for the same reason — so
+          the ladder was permanently dead and only a full reset (which throws the
+          run away and returns to entry 1) could restart it. */
+  await wipe();
+  const { startCompoundBot, updateCompoundConfig: setCfg } = await import("../src/lib/compound-engine");
+  await setCfg({ principal: 1, entries: 20, maxFailedAttempts: 4, takeProfit: 5, stopLoss: 10, cooldownSeconds: 0 });
+  await db.update(compoundRuntime).set({ running: true, entry: 1, earned: 0, nextStake: 1, sessionPnl: 0, pnlBaseline: 0, failedAttempts: 0 }).where(eq(compoundRuntime.id, 1));
+
+  for (let i = 0; i < 13; i += 1) {
+    const [{ nextStake }] = await db.select({ nextStake: compoundRuntime.nextStake }).from(compoundRuntime);
+    await applyLadderOutcome(Number((nextStake * 0.2).toFixed(2)));
+  }
+  let stopped = await ensureCompoundRows();
+  ok("the take-profit stops the run", stopped.state.running === false);
+  ok("the stop reason names it", /take-profit/i.test(stopped.state.stopReason ?? ""));
+  let g = evaluateCompoundGate(stopped.config, stopped.state, { openLegs: 0, account: null, now: Date.now() });
+  ok("a stopped ladder refuses", !g.allowed);
+
+  await startCompoundBot("paper");
+  let resumed = await ensureCompoundRows();
+  g = evaluateCompoundGate(resumed.config, resumed.state, { openLegs: 0, account: null, now: Date.now() });
+  ok("RESUME clears the take-profit that stopped it", g.allowed);
+  ok("resume does not restart at entry 1", resumed.state.entry > 1);
+  ok("resume keeps the session P&L", resumed.state.sessionPnl > 0);
+  ok("resume keeps the compounded stake", resumed.state.nextStake > 1);
+
+  /* 11d. A zero money stop is OFF, not "already hit". */
+  const offCfg = await setCfg({ takeProfit: 0, stopLoss: 0 });
+  const offGate = evaluateCompoundGate(offCfg, { ...resumed.state, running: true, failedAttempts: 0 }, { openLegs: 0, account: null, now: Date.now() });
+  ok("a zero take-profit does not block trading", offGate.allowed);
+  ok("zero stops mean off, not instantly hit", offGate.reason === "All guards passed");
+
+  /* 11e. The take-profit ceiling is reachable by configuration, not by luck:
+          a $10 cap on a 20% ladder trips on entry 14, which is the exact entry
+          count reported from production. */
+  const tenCap = await setCfg({ principal: 1, entries: 50, takeProfit: 10, stopLoss: 10, cooldownSeconds: 0 });
+  await db.update(compoundRuntime).set({ running: true, entry: 1, earned: 0, nextStake: 1, sessionPnl: 0, pnlBaseline: 0, failedAttempts: 0, stopReason: null }).where(eq(compoundRuntime.id, 1));
+  let entriesRun = 0;
+  for (let i = 0; i < 40; i += 1) {
+    const [{ running, nextStake }] = await db.select({ running: compoundRuntime.running, nextStake: compoundRuntime.nextStake }).from(compoundRuntime);
+    if (!running) break;
+    await applyLadderOutcome(Number((nextStake * 0.2).toFixed(2)));
+    entriesRun += 1;
+  }
+  ok(`a $${tenCap.takeProfit} take-profit caps the run at 14 entries (ran ${entriesRun})`, entriesRun === 14);
+
+  await setCfg({ principal: 1, entries: 6, takeProfit: 0, stopLoss: 0, maxFailedAttempts: 3, cooldownSeconds: 0 });
 
   /* 12. The projection is a full run of the right shape. */
   check("the projection has one rung per entry", desk.projection.length, config.entries);

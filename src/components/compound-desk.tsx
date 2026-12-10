@@ -8,6 +8,25 @@ import type { CompoundDesk } from "@/lib/compound-engine";
 
 type CompoundConfigShape = CompoundDesk["config"];
 
+/**
+ * The first entry at which a compounding run would pass the take-profit.
+ *
+ * Shown next to the setting because the number is not obvious: a $10 ceiling on a
+ * $1.00 principal with 20% compounding is reached on entry 14, not at the end of
+ * the configured run. That mismatch is what looked like a bot refusing to trade.
+ */
+function firstEntryPastTakeProfit(principal: number, takeProfit: number): number | string {
+  if (takeProfit <= 0 || principal <= 0) return "—";
+  let stake = principal;
+  let earned = 0;
+  for (let entry = 1; entry <= 200; entry += 1) {
+    if (earned >= takeProfit) return entry - 1;
+    earned += stake * 0.2;
+    stake += stake * 0.2;
+  }
+  return "200+";
+}
+
 type EngineMode = "paper" | "demo" | "live";
 
 type PreflightStep = { id: string; label: string; ok: boolean; detail: string };
@@ -493,6 +512,8 @@ export function CompoundDesk({
                 ["durationMinutes", "Duration (min)", 1, 60, 1],
                 ["minClearance", "Min clearance", 0, 0.5, 0.005],
                 ["cooldownSeconds", "Cooldown (s)", 0, 3600, 5],
+                ["takeProfit", "Take profit $ (0 = off)", 0, 100000, 1],
+                ["stopLoss", "Stop loss $ (0 = off)", 0, 100000, 1],
               ] as const).map(([key, label, min, max, step]) => (
                 <label key={key} className="block">
                   <span className="block text-[9px] uppercase tracking-[0.1em] text-slate-500">{label}</span>
@@ -537,6 +558,18 @@ export function CompoundDesk({
               Changing the principal resizes every rung: the ladder always starts at the principal and its worst case
               is principal × failed attempts.
             </p>
+            {/* The invisible rail that stopped the ladder at entry 14. Named here,
+                with the arithmetic, because it looked exactly like the bot refusing
+                to trade for no reason. */}
+            {config.takeProfit > 0 && (
+              <p className="mt-2 rounded-lg bg-amber-300/8 px-2 py-1.5 text-[9.5px] leading-relaxed text-amber-200">
+                Take profit is <span className="font-semibold">${config.takeProfit.toFixed(2)}</span> — it will stop the
+                run when the ladder is{" "}
+                <span className="font-semibold">${config.takeProfit.toFixed(2)}</span> up, which happens around entry{" "}
+                <span className="font-semibold">{firstEntryPastTakeProfit(config.principal, config.takeProfit)}</span> at
+                a 20% payout, however many entries you set. Set it to 0 to let the run reach its full length.
+              </p>
+            )}
           </div>
 
           <div className="rounded-2xl border border-white/8 bg-ink-850/50 p-4">
