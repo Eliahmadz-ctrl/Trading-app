@@ -68,21 +68,27 @@ export function ladderConfig(config: CompoundConfig): LadderConfig {
 }
 
 /**
- * The payout rate a projection should assume, given what this ladder is asking for.
+ * The payout rate a projection should assume.
  *
- * The table used to project at a hard-coded +20% while the engine demanded
- * whatever the switches said, so turning on "100% per trade" left the ladder on
- * screen showing a +20% run — a table describing a bot that no longer existed.
- * The demand wins when there is one; measured reality wins over both once a rate
- * has actually been quoted.
+ * **A payout DEMAND is never a projection rate**, and feeding one in was a
+ * spectacular bug. The sub-$1.00 rule can demand +186% on the first rung, and a
+ * 38-entry projection at 2.86x per rung does not stay plausible for long: entry 21
+ * came out at $46,870,960. A demand is a hurdle that rung 1 must clear; it is not
+ * a promise that every rung pays that.
+ *
+ * So the projection uses what the ladder has actually been paid:
+ *
+ *   - the last rate Deriv really quoted, when there is one;
+ *   - the +100% floor when that switch is on, because the bot refuses anything
+ *     that pays less and so that is the only rate it can fill at;
+ *   - the long-run observed rate otherwise. 0.2 is what coarse Touch barriers
+ *     quote and what every settled leg in this account has paid, which makes it a
+ *     statement about the venue rather than an optimistic default.
+ *
+ * A rung the ladder cannot afford is a separate and much stronger signal, handled
+ * by `unaffordableEntry` — not by inflating a table nobody can act on.
  */
-export function projectionRate(config: CompoundConfig, lastRate: number | null, demandRate = 0): number {
-  // A demand is what the NEXT rung must pay, so it describes the run about to
-  // happen and outranks everything else. A measured rate describes the run that
-  // already happened, and goes stale the moment a switch changes — the table once
-  // kept projecting +20% after the 100% switch was turned on, straight from a
-  // quote taken before it.
-  if (demandRate > 0) return demandRate;
+export function projectionRate(config: CompoundConfig, lastRate: number | null): number {
   if (typeof lastRate === "number" && lastRate > 0) return lastRate;
   if (config.hundredPercentPayout) return 1;
   return 0.2;
@@ -1022,7 +1028,7 @@ export async function getCompoundDeskState(): Promise<CompoundDesk> {
     activeAccountId,
     legs: await recentCompoundLegs(),
     openLeg,
-    projection: projectLadder(ladder, projectionRate(config, lastRate, demandForDesk.requiredRate)),
+    projection: projectLadder(ladder, projectionRate(config, lastRate)),
     lossCost: config.principal,
     remainingRisk: round2(
       config.principal * Math.max(0, config.maxFailedAttempts - state.failedAttempts) + openStake,

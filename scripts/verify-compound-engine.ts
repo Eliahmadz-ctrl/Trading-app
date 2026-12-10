@@ -46,7 +46,7 @@ async function main() {
     payoutDemand,
     projectionRate,
   } = await import("../src/lib/compound-engine");
-  const { worstCaseLoss, stakeForRung, projectLadder, assertLadderInvariant } = await import(
+  const { worstCaseLoss, stakeForRung, projectLadder, assertLadderInvariant, unaffordableEntry } = await import(
     "../src/lib/compound-ladder"
   );
 
@@ -460,13 +460,40 @@ async function main() {
 
     /* A real quote beats the switch... */
     check("a measured quote outranks the switch", projectionRate(cfgRow, 0.18), 0.18);
-    /* ...but a demand describes the NEXT rung and outranks both. A stale +20%
-       quote kept the table on the old payout after the switch was turned on. */
-    check("a demand outranks a stale measured quote", projectionRate(cfgRow, 0.18, 1.86), 1.86);
-
+    /* A payout DEMAND must never become the projection rate.
+     *
+     * Feeding the sub-$1.00 rule's +186% demand into a 38-entry projection put
+     * entry 21 at $46,870,960 on the desk. A demand is a hurdle for one rung, not
+     * a promise that every rung pays it, and compounding an outlier for 38 rungs
+     * produces a table that is arithmetically true and completely useless. */
+    const exploded = projectLadder({ principal: 0.35, entries: 38, maxFailedAttempts: 3 }, 1.86);
+    ok(
+      `a +186% projection really does explode (entry 21 = $${exploded[20].stake.toLocaleString()})`,
+      exploded[20].stake > 1_000_000,
+    );
+    /* ...while the rate the projection uses stays at the switch's own floor. The
+       demand must not reach it: +186% is a hurdle for rung 1, and compounding it
+       for 38 rungs produced the $46M table. */
+    check("the projection ignores a payout demand", projectionRate(cfgRow, null), 1);
+    const atSwitch = projectLadder({ principal: 0.35, entries: 3, maxFailedAttempts: 3 }, projectionRate(cfgRow, null));
+    check("+100% doubles each rung from 0.35", atSwitch.map((r) => r.stake), [0.35, 0.7, 1.4]);
+    /* And a +100% ladder over 38 entries is itself an absurdity — 0.35 x 2^37.
+       That is arithmetic being arithmetic, which is exactly why the desk marks the
+       first rung the account cannot fund instead of inviting anyone to read that
+       far down. */
+    const deepShift = projectLadder({ principal: 0.35, entries: 38, maxFailedAttempts: 3 }, 1);
+    ok("a 38-entry +100% ladder is unfundable long before it ends", unaffordableEntry(deepShift, 10000) !== null);
+    ok("...and it is unfundable early, not at the end", (unaffordableEntry(deepShift, 10000)?.entry ?? 99) < 20);
+    /* The switch, when it IS on, still describes the projection — that part was
+       right. A +100% ladder really does double each rung. */
     const doubled = projectLadder({ principal: 1, entries: 3, maxFailedAttempts: 1 }, projectionRate(cfgRow, null));
     check("at +100% rung 2 stakes $2.00", doubled[1].stake, 2);
     check("at +100% rung 3 stakes $4.00", doubled[2].stake, 4);
+
+    /* And at the long-run observed +20% it is the ladder that has always traded. */
+    await db.update(compoundConfig).set({ hundredPercentPayout: false }).where(eq(compoundConfig.id, 1));
+    cfgRow = (await ensureCompoundRows()).config;
+    check("with no switch and no quote it assumes the observed +20%", projectionRate(cfgRow, null), 0.2);
     /* And the invariant still holds under the doubling, which is the property at
        risk every time a payout rate changes. */
     check("the invariant survives a +100% payout", assertLadderInvariant({ principal: 1, entries: 5, maxFailedAttempts: 1 }, 1), null);

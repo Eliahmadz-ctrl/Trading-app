@@ -206,6 +206,29 @@ export function advanceLadder(input: {
 }
 
 /**
+ * The first rung the account cannot fund.
+ *
+ * A compounding projection is arithmetic, and arithmetic will happily show entry
+ * 21 at $46 million. That is not wrong, it is just not useful: nothing above the
+ * account's balance can be placed, so the interesting fact is where the ladder
+ * stops being reachable, not how far the multiplication goes.
+ *
+ * Returns the first rung whose stake exceeds `balance`, or null when the whole run
+ * is fundable. Derived from the same projection the desk renders, so the marker and
+ * the table cannot disagree.
+ */
+export function unaffordableEntry(
+  rungs: ReadonlyArray<{ entry: number; stake: number }>,
+  balance: number | null,
+): { entry: number; stake: number } | null {
+  if (balance === null || !(balance >= 0)) return null;
+  for (const rung of rungs) {
+    if (rung.stake > balance) return { entry: rung.entry, stake: rung.stake };
+  }
+  return null;
+}
+
+/**
  * The payout rate a rung must be quoted at before its stake is worth spending.
  *
  * Two independent reasons for a floor, and they stack:

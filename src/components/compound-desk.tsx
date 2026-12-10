@@ -5,6 +5,7 @@ import { Gauge } from "@/components/charts";
 import { MicroStat, Rail, StatCard, ToggleRow } from "@/components/desk-widgets";
 import { useNow } from "@/lib/use-now";
 import type { CompoundDesk } from "@/lib/compound-engine";
+import { unaffordableEntry } from "@/lib/compound-ladder";
 
 type CompoundConfigShape = CompoundDesk["config"];
 
@@ -240,6 +241,24 @@ export function CompoundDesk({
     activeAccount.status === "connected" &&
     (engineMode === "demo" ? activeAccount.isVirtual : !activeAccount.isVirtual);
   const exhausted = state.failedAttempts >= config.maxFailedAttempts;
+
+  /**
+   * Where the run stops being reachable, and how much of it to draw.
+   *
+   * A compounding table is arithmetic and arithmetic has no sense of scale: 38
+   * entries at +20% ends at $853, and at a doubled payout it ends at nine figures.
+   * Printing all of it invites the reader to take the far end seriously. What
+   * matters is the first rung the account cannot fund — everything past that is a
+   * question nobody can act on.
+   */
+  const activeBalance = desk.accounts.find((a) => a.id === desk.activeAccountId)?.balance ?? null;
+  const unfundable = unaffordableEntry(projection, activeBalance);
+  // A plain expression, not `useMemo`: slicing twelve values costs nothing and a
+  // manual memo here trips the React Compiler's existing-memoization check.
+  const visible = projection.slice(
+    0,
+    unfundable ? Math.min(projection.length, Math.max(unfundable.entry + 1, 6)) : 12,
+  );
 
   /**
    * The account/mode clash, stated once where it is actionable.
@@ -497,21 +516,27 @@ export function CompoundDesk({
                 </tr>
               </thead>
               <tbody>
-                {projection.map((rung) => {
+                {visible.map((rung) => {
                   const isCurrent = rung.entry === state.entry;
                   const isPast = rung.entry < state.entry;
+                  const isUnfundable = unfundable?.entry === rung.entry;
                   return (
                     <tr
                       key={rung.entry}
                       className={`border-t border-white/6 ${
                         isCurrent && running ? "bg-lime/[0.07]" : isPast ? "opacity-45" : ""
-                      }`}
+                      } ${isUnfundable ? "bg-fall/10" : ""}`}
                     >
                       <td className="px-3 py-2 font-semibold text-slate-300">
                         {rung.entry}
                         {isCurrent && running && <span className="ml-1.5 text-[9.5px] font-normal text-lime">← now</span>}
+                        {isUnfundable && (
+                          <span className="ml-1.5 text-[9.5px] font-normal text-rose-300">← beyond the balance</span>
+                        )}
                       </td>
-                      <td className="mono px-3 py-2 text-right text-white">${rung.stake.toFixed(2)}</td>
+                      <td className={`mono px-3 py-2 text-right ${isUnfundable ? "text-rose-300" : "text-white"}`}>
+                        ${rung.stake.toFixed(2)}
+                      </td>
                       <td className="mono px-3 py-2 text-right text-rise">+${rung.profit.toFixed(2)}</td>
                       <td className="mono px-3 py-2 text-right text-slate-400">${rung.cumulativeProfit.toFixed(2)}</td>
                       <td className="mono px-3 py-2 text-right text-amber-300">−${desk.lossCost.toFixed(2)}</td>
@@ -521,8 +546,25 @@ export function CompoundDesk({
               </tbody>
             </table>
           </div>
+          {unfundable && (
+            <p className="mt-2.5 rounded-lg bg-fall/10 px-2.5 py-2 text-[10.5px] leading-relaxed text-rose-200">
+              <span className="font-semibold">The run cannot reach entry {config.entries}.</span> Entry{" "}
+              {unfundable.entry} needs{" "}
+              <span className="mono">${unfundable.stake.toLocaleString("en-US", { maximumFractionDigits: 2 })}</span>{" "}
+              and the account has{" "}
+              <span className="mono">
+                ${(activeBalance ?? 0).toLocaleString("en-US", { maximumFractionDigits: 2 })}
+              </span>
+              . Everything past that row is arithmetic, not a plan — the desk stops drawing it. Set Entries to{" "}
+              {Math.max(1, unfundable.entry - 1)} or fewer, or the ladder will refuse its own rung when it gets there
+              rather than place a trade it cannot afford.
+            </p>
+          )}
           <p className="mt-2.5 text-[10.5px] leading-relaxed text-slate-500">
-            Stakes are the projection at the last quoted payout and are re-derived from profit actually banked.
+            Stakes are the projection at what this ladder actually gets paid — the last rate Deriv quoted, or the
+            +100% floor when that switch is on. A payout <span className="text-slate-400">demand</span> is not used
+            here: it is a hurdle one rung must clear, not a rate every rung pays, and compounding a demand over a long
+            run produced a table with a $46 million row in it.
             The last column is the point of the design: losing at entry 6 costs the same as losing at entry 1 —
             the extra stake was won on the way up, not taken from the account. The budget caps{" "}
             <span className="text-slate-400">attempts</span>, not the P&L — a leg already open when the last attempt is

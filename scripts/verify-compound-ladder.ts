@@ -19,6 +19,7 @@ import {
   resolveRungStake,
   round2,
   stakeForRung,
+  unaffordableEntry,
   worstCaseLoss,
   type LadderConfig,
 } from "../src/lib/compound-ladder";
@@ -251,6 +252,30 @@ const sameProb = comparePayoutModes({
   hundredPercentPayoutRate: 1,
 });
 ok("at 60% the +100% trade is the better one", sameProb[1].expectedValue > sameProb[0].expectedValue);
+
+/* 16. A projection says where the ladder stops being fundable. */
+/* The desk showed entry 21 at $46,870,960 because a payout demand was compounded.
+ * The demand is fixed; this is the part that makes the remaining arithmetic
+ * honest — nothing above the balance can be placed, so name that rung. */
+const deepLadder = projectLadder({ principal: 1, entries: 38, maxFailedAttempts: 3 }, 0.2);
+/* The real production numbers: a $100 account and the 38-entry run at +20%,
+ * which tops out at $853.36 — so it cannot be funded to the end. */
+const firstUnfundable = unaffordableEntry(deepLadder, 100);
+ok("a $100 account cannot fund the whole 38-entry run", firstUnfundable !== null);
+ok("it stops at entry 27, where the stake passes $100", firstUnfundable?.entry === 27);
+ok("and the rung it names really does exceed the balance", (firstUnfundable?.stake ?? 0) > 100);
+/* The rung immediately before it must be affordable, or the marker is off by one. */
+const beforeUnfundable = deepLadder.find((r) => r.entry === (firstUnfundable?.entry ?? 0) - 1);
+ok("the rung before it is still affordable", beforeUnfundable !== undefined && beforeUnfundable.stake <= 100);
+/* A funded account covers the run and gets no marker: $10,000 clears the $853 top. */
+eq("a $10,000 account funds all 38 entries", unaffordableEntry(deepLadder, 10000), null);
+/* A short ladder on a funded account has no marker at all. */
+eq(
+  "a fundable run has no unfundable rung",
+  unaffordableEntry(projectLadder({ principal: 1, entries: 3, maxFailedAttempts: 1 }, 0.2), 10000),
+  null,
+);
+eq("an unknown balance makes no claim", unaffordableEntry(deepLadder, null), null);
 
 console.log(`\nverify-compound-ladder: ${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);
