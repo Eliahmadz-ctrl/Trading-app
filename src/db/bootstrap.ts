@@ -249,6 +249,19 @@ const STATEMENTS = [
   sql`ALTER TABLE compound_runtime ADD COLUMN IF NOT EXISTS pnl_baseline double precision NOT NULL DEFAULT 0`,
   sql`ALTER TABLE compound_config ALTER COLUMN stop_loss SET DEFAULT 0`,
   sql`ALTER TABLE compound_config ALTER COLUMN take_profit SET DEFAULT 0`,
+  /*
+   * Release the legacy hidden $10 stops on the existing row.
+   *
+   * `SET DEFAULT` only affects rows created afterwards, so a deployment that
+   * already had a `compound_config` row kept stop_loss = take_profit = 10 and the
+   * ladder stayed capped at entry 14 — the exact complaint. These values were
+   * never a decision: there was no control anywhere in the desk to set them, so
+   * they could only have come from the column default.
+   *
+   * Scoped to the pair still matching the old default, so a deliberate setting
+   * (only possible through the API before this change) is left alone.
+   */
+  sql`UPDATE compound_config SET stop_loss = 0, take_profit = 0 WHERE stop_loss = 10 AND take_profit = 10`,
   sql`CREATE TABLE IF NOT EXISTS oauth_tokens (
     id serial PRIMARY KEY,
     client_id text NOT NULL,
