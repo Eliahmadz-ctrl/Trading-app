@@ -929,7 +929,9 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
               </div>
               {!oauth?.configured && (
                 <p className="mt-2 text-[9.5px] leading-relaxed text-slate-500">
-                  No Deriv OAuth app registered yet. Create one at{" "}
+                  No client ID on this deployment. <span className="mono text-slate-400">DERIV_CLIENT_ID</span> is unset,
+                  so the sign-in button has nothing to identify the app with. Deriv publishes that value as the{" "}
+                  <strong className="text-slate-400">App ID</strong> on your registered app at{" "}
                   <a
                     href="https://developers.deriv.com/dashboard"
                     target="_blank"
@@ -938,9 +940,10 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
                   >
                     developers.deriv.com
                   </a>{" "}
-                  with scopes <span className="mono text-slate-400">trade account_manage</span> and the redirect URI
-                  shown above. <strong className="text-slate-400">Set up Deriv sign-in</strong> walks you through it —
-                  only an App ID is needed. Deriv&apos;s PKCE flow takes no client secret.
+                  — it is not a UUID, and <span className="mono text-slate-400">DERIV_APP_ID</span> is a different
+                  variable. Set the client id, register the redirect URI above on the same app, and redeploy. Scopes{" "}
+                  <span className="mono text-slate-400">trade account_manage</span> are required; PKCE takes no client
+                  secret.
                 </p>
               )}
             </div>
