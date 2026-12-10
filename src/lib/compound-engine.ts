@@ -348,10 +348,7 @@ export async function runCompoundCycle(trigger: "auto" | "manual"): Promise<Comp
 
   const [fresh] = await db.select().from(compoundRuntime).where(eq(compoundRuntime.id, 1)).limit(1);
   const accountRows = await db.select().from(accounts).orderBy(desc(accounts.id));
-  const activeAccount =
-    accountRows.find((row) => row.id === config.activeAccountId) ??
-    accountRows.find((row) => row.status === "connected") ??
-    null;
+  const activeAccount = resolveLadderAccount(config, state.engineMode, accountRows);
 
   const openLegs = await db
     .select({ id: trades.id })
@@ -784,21 +781,39 @@ export type CompoundDesk = {
   serverTime: string;
 };
 
+/**
+ * Resolve the one account a ladder should use.
+ *
+ * There were three copies of this pick and only one of them understood modes:
+ * `getCompoundDeskState` preferred an account matching the ladder's mode, while
+ * `runCompoundCycle` and `preflightCompound` took "first connected" from a list
+ * ordered newest-first. With a real account linked, that meant the desk displayed
+ * and preflighted the demo account while every cycle resolved the real one and was
+ * blocked with "Ladder is set to DEMO but the account is real" — a correct refusal
+ * of a pairing the operator never chose.
+ *
+ * One resolver, used by all three, so they cannot disagree again.
+ */
+function resolveLadderAccount<T extends { id: number; status: string; isVirtual: boolean }>(
+  config: { activeAccountId: number | null },
+  engineMode: string,
+  rows: T[],
+): T | null {
+  const explicitly = rows.find((row) => row.id === config.activeAccountId);
+  if (explicitly) return explicitly;
+
+  const wantVirtual = engineMode === "demo" ? true : engineMode === "live" ? false : null;
+  return (
+    rows.find((row) => row.status === "connected" && (wantVirtual === null || row.isVirtual === wantVirtual)) ??
+    rows.find((row) => row.status === "connected") ??
+    null
+  );
+}
+
 export async function getCompoundDeskState(): Promise<CompoundDesk> {
   const { config, state } = await ensureCompoundRows();
   const accountRows = await db.select().from(accounts).orderBy(desc(accounts.id));
-  // Fall back to an account matching the ladder's own mode, not merely the newest
-  // one. `accountRows` is ordered by id DESC, so adding a real account made it the
-  // implicit target of a DEMO ladder — connecting live money silently re-pointed a
-  // demo run at a funded account, and the only symptom was a blocked preflight.
-  const wantVirtual =
-    state.engineMode === "demo" ? true : state.engineMode === "live" ? false : null;
-  const activeAccountId =
-    config.activeAccountId ??
-    accountRows.find((row) => row.status === "connected" && (wantVirtual === null || row.isVirtual === wantVirtual))
-      ?.id ??
-    accountRows.find((row) => row.status === "connected")?.id ??
-    null;
+  const activeAccountId = resolveLadderAccount(config, state.engineMode, accountRows)?.id ?? null;
 
   const lastRate =
     (state.lastDecision as { payoutRate?: number } | null)?.payoutRate ?? null;
@@ -879,10 +894,8 @@ export async function preflightCompound(mode: "demo" | "live") {
   const { preflightAccount } = await import("@/lib/touch-preflight");
   const { config } = await ensureCompoundRows();
   const accountRows = await db.select().from(accounts).orderBy(desc(accounts.id));
-  const picked =
-    accountRows.find((row) => row.id === config.activeAccountId) ??
-    accountRows.find((row) => row.status === "connected") ??
-    null;
+  const { state: runtime } = await ensureCompoundRows();
+  const picked = resolveLadderAccount(config, runtime.engineMode, accountRows);
   if (!picked) {
     return {
       ok: false as const,

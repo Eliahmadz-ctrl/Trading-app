@@ -30,7 +30,15 @@ function firstEntryPastTakeProfit(principal: number, takeProfit: number): number
 type EngineMode = "paper" | "demo" | "live";
 
 type PreflightStep = { id: string; label: string; ok: boolean; detail: string };
-type PreflightResult = { mode: string; ok: boolean; failed: string | null; summary: string; steps: PreflightStep[] };
+type PreflightResult = {
+  mode: string;
+  ok: boolean;
+  failed: string | null;
+  summary: string;
+  steps: PreflightStep[];
+  /** The account and mode the result actually describes, so a stale one can be dropped. */
+  accountId?: number | null;
+};
 
 type Measurement = {
   ok: boolean;
@@ -160,8 +168,12 @@ export function CompoundDesk({
         desk?: CompoundDesk;
       };
       if (json.desk) setDesk(json.desk);
-      if (json.preflight) setPreflight(json.preflight);
-      else setPreflightError(json.error ?? "The check could not run.");
+      if (json.preflight) {
+        // Stamp the result with what it actually tested. A verdict about a previous
+        // account outlives the switch that replaced it, and the panel then reports a
+        // clash against an account the picker no longer points at.
+        setPreflight({ ...json.preflight, accountId: json.desk?.activeAccountId ?? null });
+      } else setPreflightError(json.error ?? "The check could not run.");
     } catch {
       setPreflightError("Could not reach the server to run the check.");
     } finally {
@@ -516,12 +528,15 @@ export function CompoundDesk({
                 {busy === "preflight" ? "Checking…" : `Check ${shownMode} connection`}
               </button>
             )}
+            {/* Only show a preflight verdict that still describes this account and mode.
+                It used to persist after switching account, so the panel reported a
+                clash against an account the picker above no longer pointed at. */}
             {accountMismatch && (
               <p className="mt-2 rounded-lg bg-amber-300/8 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-200">
                 {accountMismatch}
               </p>
             )}
-            {preflightError && (
+            {preflightError && accountMismatch === null && (
               <p className="mt-2 rounded-lg bg-fall/8 px-2 py-1.5 text-[10.5px] text-rose-200">{preflightError}</p>
             )}
             <div className="mt-2.5">
@@ -538,7 +553,7 @@ export function CompoundDesk({
                 onChange={(next) => void call("config", { liveArmed: next })}
               />
             </div>
-            {preflight && (
+            {preflight && preflight.accountId === desk.activeAccountId && preflight.mode === shownMode && (
               <div
                 className={`mt-2 rounded-lg px-2.5 py-2 ${
                   preflight.ok ? "bg-lime/[0.06] text-emerald-200" : "bg-amber-300/8 text-amber-200"

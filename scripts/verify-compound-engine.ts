@@ -40,6 +40,7 @@ async function main() {
     getCompoundDeskState,
     resetCompoundSession,
     updateCompoundConfig,
+    runCompoundCycle,
     COMPOUND_STRATEGY,
     ladderConfig,
   } = await import("../src/lib/compound-engine");
@@ -302,6 +303,46 @@ async function main() {
   {
     const { config: disarmed } = await ensureCompoundRows();
     ok("arming can be switched back off", disarmed.liveArmed === false);
+  }
+
+  /* 14. The desk and the cycle must resolve the SAME account.
+   *
+   * There were three copies of "pick the ladder's account" and only the desk's knew
+   * about modes. With a real account linked, the desk showed the demo account while
+   * every cycle resolved the real one and recorded
+   * "Ladder is set to DEMO but the account is real" — a correct refusal of a pairing
+   * nobody chose, which looked exactly like the desk ignoring the picker.
+   */
+  {
+    await wipe();
+    const { accounts: accTable, compoundConfig: cfgTable, compoundRuntime: rtTable } = await import("@/db/schema");
+    await db.delete(accTable);
+    await db.insert(accTable).values([
+      { loginId: "__probe_demo__", label: "Demo", accountType: "demo", isVirtual: true, currency: "USD", balance: 1000, status: "connected", token: "x" },
+      { loginId: "__probe_real__", label: "Real", accountType: "live", isVirtual: false, currency: "USD", balance: 0, status: "connected", token: "y" },
+    ]);
+    // Newest first is the ordering both bugs tripped over: the real row has the higher id.
+    await db
+      .update(cfgTable)
+      .set({ activeAccountId: null, autoTrade: true, takeProfit: 0, stopLoss: 0, cooldownSeconds: 0 })
+      .where(eq(cfgTable.id, 1));
+    await db
+      .update(rtTable)
+      .set({ running: true, engineMode: "demo", entry: 1, earned: 0, nextStake: 1, sessionPnl: 0, pnlBaseline: 0, failedAttempts: 0 })
+      .where(eq(rtTable.id, 1));
+
+    const demoDeskState = await getCompoundDeskState();
+    const shown = demoDeskState.accounts.find((a) => a.id === demoDeskState.activeAccountId);
+    ok("a DEMO ladder resolves the demo account, not the newest one", shown?.isVirtual === true);
+
+    await runCompoundCycle("manual");
+    const afterCycle = await getCompoundDeskState();
+    const gate = (afterCycle.state.lastDecision as { gate?: string } | null)?.gate ?? "";
+    ok(`a DEMO cycle does not refuse its own resolved account (gate: ${gate || "none"})`, !/account is real/i.test(gate));
+
+    await db.delete(accTable);
+    await db.update(cfgTable).set({ activeAccountId: null }).where(eq(cfgTable.id, 1));
+    await db.update(rtTable).set({ running: false, engineMode: "paper" }).where(eq(rtTable.id, 1));
   }
 
   await wipe();
