@@ -1,35 +1,59 @@
 # Pulsebot / Northstar Deriv Desk — replication bundle
 
-Drop this zip into a fresh chat and say:
+**One file: `pulsebot-source.txt`.** Plain text, ~1.5 MB, opens anywhere and pastes
+into any chat. It is the entire tracked source tree, verbatim, with every file
+delimited. A zip is also generated (`pulsebot-source.zip`) for anyone who prefers an
+archive, but the text file is the deliverable — a binary you cannot preview is a
+binary you have to trust blindly.
 
-> Rebuild this app exactly. Unzip `pulsebot-source.zip`, read `REPLICATION-SPEC.md`
-> first, then the source.
-
-The zip unpacks to a `Trading-app/` folder holding 111 tracked source files, the
-lockfile, and both documents described below.
-
-| File | What it is |
-|---|---|
-| `pulsebot-source.zip` | Complete tracked source at commit `35840a1`, plus this README and the spec inside the archive so it is self-describing. No `node_modules`, no `.next`, no database, no secrets. |
-| `REPLICATION-SPEC.md` | What the app is, the ten non-negotiable constraints, the six defects that shaped the code, the architecture decisions that are load-bearing, and the problems still unsolved. Also inside the zip. |
-
-## Why the spec matters more than the code
-
-The code can be re-read. The *decisions* cannot be recovered from it, and several of
-them were learned by shipping something that looked right and was not:
-
-- Touch/No Touch has no directional view, so the desk must never show a Rise/Fall verdict for it.
-- A driftless model prices a barrier above spot the same as the mirror one below it — which is why falling markets lost. The fix has two cases that both collapse to the old formula at zero drift, and collapsing them into one signed expression silently saturates the answer at 1.0.
-- A distance is unsigned; a barrier is not. The order path rebuilt every barrier above spot for a while.
-- A payout *demand* is a hurdle for one rung, not a rate every rung pays. Compounding it printed a $46,870,960 table.
-- A refusal must name the filter that actually rejected the quotes.
-
-`REPLICATION-SPEC.md` §3 explains each of those with the numbers that exposed them.
-
-## Quick start once unzipped
+Rebuild either one from the repo at any commit:
 
 ```bash
-unzip pulsebot-source.zip && cd Trading-app
+npm run bundle:text              # -> pulsebot-source.txt
+```
+
+Drop the text file into a fresh chat and say:
+
+> This is a complete Next.js app as one text file. Recreate every file at the path in
+> its FILE marker, then read `REPLICATION-SPEC.md` before the source.
+
+## How the text file is structured
+
+Each file is wrapped in two markers:
+
+```
+============ FILE: src/lib/touch-bot.ts (55421 bytes) ============
+...exact contents...
+============ END FILE: src/lib/touch-bot.ts ============
+```
+
+The declared byte count and the END marker exist so truncation is detectable. Chat
+windows and copy-paste both eat trailing newlines, and without a closing marker a
+cut-off file is indistinguishable from a complete one. The bundle opens with a
+**manifest** — every path with its byte count — so completeness can be checked
+before reading 1.5 MB of code.
+
+Order is deliberate: `REPLICATION-SPEC.md` and this README come first, then
+`package.json` and the lockfile, then everything else. A reader who starts at the
+top meets the constraints before the code, which is the order the documents ask for.
+
+## What is in it
+
+| Path in bundle | What it is |
+|---|---|
+| `PULSEBOT … ONE TEXT FILE` header | Manifest, format, and rebuild instructions for the next agent |
+| `REPLICATION-SPEC.md` | The ten non-negotiable constraints, six defects that shaped the code, load-bearing architecture, unsolved problems |
+| `src/` (74 files) | App Router pages, 20 API routes, 15 client desks, engines, Deriv transport, DB schema + bootstrap |
+| `scripts/` (21 files) | 17 verify suites, embedded-Postgres bootstrap, three Deriv mocks, standalone staging, this bundler |
+| `package.json` + `package-lock.json` | Build definition, exact dependency tree (`npm ci` reproduces it) |
+
+113 files, 1,476,461 bytes of source. No `node_modules`, no `.next`, no database, no
+`.env`, no secrets — none of those are tracked, and the bundler reads `git ls-files`
+rather than walking the disk, so headless build output cannot leak in.
+
+## Quick start once recreated
+
+```bash
 npm ci
 node scripts/dev-db.mjs     # embedded PostgreSQL, no system install
 npm run dev                 # http://localhost:3000
@@ -39,31 +63,34 @@ Needs `DATABASE_URL` and `DERIV_APP_ID` in `.env` — see `.env.example` and spe
 
 **The build must be your last step:** `npm run build` ends with a staging copy into
 `.next/standalone`. Running `npm run dev` before it wipes the staged chunks and
-leaves a server that returns 200 on every page with all JS 404ing. Also extract
+leaves a server that returns 200 on every page with all JS 404ing. Also recreate
 somewhere with no `package.json` in any parent directory — Next walks up to infer
 the project root, and a stray ancestor lockfile nests `server.js` a level deeper.
 
 ## This bundle was verified, not assumed
 
-Unzipped into an empty directory with no `node_modules`, and run end to end:
+The text file was parsed back out into an empty directory using only its FILE
+markers, with no git and no zip involved, then built and run:
 
 | Check | Result |
 |---|---|
-| `npm ci` from the bundled lockfile | clean, Next 16.4.6 |
+| Round-trip of all files against `git ls-files` | **113 / 113 byte-identical**, no extras |
+| Reconstruction from the text file alone | 113 files, paths and contents intact |
+| `npm ci` from the reconstructed lockfile | clean, Next 16.4.6 |
 | `npx tsc --noEmit` | clean |
-| `npm run build` | 17 chunks staged |
-| Standalone server on an **empty** database | `/`, `/dashboard`, `/strategies/touch`, `/api/health` all 200; schema self-created, **13 tables** |
-| `/api/health` `dbKind` | `postgres` when `DATABASE_URL` points at a real cluster, `pglite` fallback otherwise — no database required to boot |
-| Instrument picker (the newest feature) | `/strategies/touch` renders `Instrument` with R_10/25/50/75/100 options |
+| `npm run build` | compiled, 17 chunks staged |
+| Standalone server, **empty** database | `/`, `/dashboard`, `/strategies/touch`, `/api/health` all 200; schema self-created, **13 tables** |
+| `/api/health` `dbKind` | `postgres` when `DATABASE_URL` points at a real cluster, `pglite` in-memory fallback otherwise — no database needed to boot |
+| Instrument picker (newest feature) | `/strategies/touch` renders `Instrument` with R_10/25/50/75/100 |
 
-The only step that did not run here was `node scripts/dev-db.mjs`, because this
-machine already had PostgreSQL holding port 5432. That is an environmental
-collision, not a bundle defect — the script hardcodes 5432 (spec §7.1).
+`node scripts/dev-db.mjs` was the one step not run here, because this machine
+already had PostgreSQL holding port 5432. That is an environmental collision, not a
+bundle defect — the script hardcodes 5432 (spec §7.1).
 
 ## What a fresh build will *not* reproduce
 
 - **The database contents.** Accounts, legs, config and OAuth tokens live in
-  PostgreSQL, not in the zip. A fresh install boots with an empty schema and starts
+  PostgreSQL, not in the text. A fresh install boots with an empty schema and starts
   in paper mode. Linking a Deriv account is an OAuth flow a human has to perform —
   no credential is stored here, by design (spec §2.9).
 - **The edge.** 64W/22L over 86 settled legs is a 74.4% win rate against a break-even

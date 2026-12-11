@@ -19,5 +19,6 @@ dist/
 next-env.d.ts
 tsconfig.tsbuildinfo
 
-# generated replication bundle (rebuild with: git archive HEAD | zip ...)
+# generated replication bundle (rebuild with: npm run bundle:text)
 pulsebot-source.zip
+pulsebot-source.txt
