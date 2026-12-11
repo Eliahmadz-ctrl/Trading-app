@@ -80,8 +80,21 @@ export function roundToSymbol(value: number, decimals: number): number {
  * lets the order path ask again for "0.02% away" instead of replaying "485.52"
  * against a price that has moved on.
  */
-export function anchorBarrier(spot: number, distanceRatio: number, decimals: number): number {
-  return roundToSymbol(spot * (1 + distanceRatio), decimals);
+export function anchorBarrier(
+  spot: number,
+  distanceRatio: number,
+  decimals: number,
+  /** +1 rebuilds the barrier above spot, −1 below. Defaults to above. */
+  side: -1 | 0 | 1 = 1,
+): number {
+  // The multiplier has to carry the barrier's SIDE, not just its distance. This
+  // used to add the distance unconditionally, so every re-anchored barrier
+  // landed above spot — including a Touch barrier the analysis had chosen below
+  // it. The bot would then buy a contract at the mirror level, on the side the
+  // trend was carrying price away from, and lose while the recorded analysis
+  // said the rung qualified. A distance is unsigned; a barrier is not.
+  const signed = distanceRatio * (side === 0 ? 1 : side);
+  return roundToSymbol(spot * (1 + signed), decimals);
 }
 
 /**
@@ -206,6 +219,55 @@ export function estimateVolatility(ticks: Array<{ epoch: number; quote: number }
   };
 }
 
+/**
+ * How far price is actually being carried, per second, in a way worth acting on.
+ *
+ * The raw mean return from 300 ticks is a very noisy estimate of a trend, and
+ * treating it as gospel is how a model starts chasing noise: a 10-minute stretch
+ * that happens to lean down would bias every barrier for the next ten minutes,
+ * then flip. So the estimate is SHRUNK toward zero by how confident the data
+ * allows it to be — a standard normal-mean shrinkage, `μ · (1 − se²/μ²)`-flavoured
+ * rather than a hand-set damping factor, so a strong trend over a long window
+ * survives intact and a weak one over a short window nearly vanishes.
+ *
+ * `significance` is reported so the desk can show whether the drift it is acting
+ * on is real signal or barely above noise. Below roughly 2 the honest reading is
+ * "no reliable trend", and the probability model falls back to driftless.
+ *
+ * Returns per-second drift and its t-statistic.
+ */
+export function estimateDrift(vol: VolatilityEstimate): {
+  /** Shrunk per-second drift: what the probability model should use. */
+  perSecond: number;
+  /** Raw per-second mean, before shrinkage. */
+  rawPerSecond: number;
+  /** t-statistic of the raw estimate. |t| < ~2 means noise. */
+  significance: number;
+} {
+  const n = Math.max(vol.samples, 1);
+  const rawPerTick = vol.drift;
+  const perTickVol = vol.perTick;
+  const standardError = perTickVol / Math.sqrt(n);
+  // Guard the degenerate case: a flat series has no trend to measure.
+  if (!(standardError > 0) || !Number.isFinite(rawPerTick)) {
+    return { perSecond: 0, rawPerSecond: 0, significance: 0 };
+  }
+  const t = rawPerTick / standardError;
+
+  // Shrinkage: a trend is credited only in proportion to how far it stands out
+  // from its own noise. Below |t| ≈ 2 this removes most of the estimate; above
+  // it, the trend is largely preserved. `t²/(t²+1)`-style damping keeps every
+  // value in (0,1) without a threshold cliff at exactly 2.
+  const credence = (t * t) / (t * t + 1);
+  const shrunkPerTick = rawPerTick * credence;
+
+  return {
+    perSecond: shrunkPerTick / Math.sqrt(Math.max(vol.tickSeconds, 0.001)),
+    rawPerSecond: rawPerTick / Math.sqrt(Math.max(vol.tickSeconds, 0.001)),
+    significance: t,
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* First-passage probability                                           */
 /* ------------------------------------------------------------------ */
@@ -217,11 +279,57 @@ export function estimateVolatility(ticks: Array<{ epoch: number; quote: number }
  * Returns null when the inputs cannot support an answer — a zero distance is
  * already touched, a zero volatility never moves, and a non-positive horizon is
  * not a contract.
+ *
+ * The driftless form is kept because it is the honest answer when no drift was
+ * measured, and because every existing caller that has no drift figure means
+ * "assume none". Use `touchProbabilityToward` when a barrier side and a measured
+ * drift are both known — see the note there for why that changes the answer.
  */
 export function touchProbability(
   distanceRatio: number,
   perSecondVol: number,
   horizonSeconds: number,
+): number | null {
+  return touchProbabilityToward(distanceRatio, perSecondVol, horizonSeconds, 0, 0);
+}
+
+/**
+ * Probability of touching a barrier a signed distance away, in a market that is
+ * DRIFTING.
+ *
+ * The driftless reflection principle `2(1 - Φ(d / σ√T))` treats a barrier above
+ * and a barrier below spot as equally likely, because a driftless walk is
+ * symmetric. Real price series are not: over the same 300 ticks a market that
+ * has been falling will keep leaning on the downside, and that lean is enough to
+ * flip which side of spot is the good side.
+ *
+ * Measured on R_100 on 2026-12-11: drift −0.00036%/s, vol 0.0179%/s, so over a
+ * 2-minute contract the drift moves price −0.043% while σ√T is 0.138%. That is a
+ * z-shift of about 0.3, which turns a barrier 0.03% ABOVE spot from 87.8% to
+ * 84.6% and the mirror barrier BELOW spot from 87.8% to 90.6%. At the +27%
+ * payout the desk was actually buying (break-even 78.6%) that is the difference
+ * between a rung that fails and a rung that clears — with the SAME distance.
+ *
+ * That asymmetry is the mechanism behind "failing every time the market is going
+ * downwards": the model ranked a barrier above spot exactly as good as one below
+ * it, so it was free to pick the side the drift was moving away from.
+ *
+ * The first-passage formula for drifted Brownian motion, for a barrier at signed
+ * distance `a` (positive = above spot) with drift μ and volatility σ over time T:
+ *
+ *   P(hit) = Φ((μT − a) / σ√T) + exp(2μa / σ²) · Φ((−a − μT) / σ√T)
+ *
+ * At μ = 0 this reduces exactly to the driftless form, so the two models agree
+ * where there is no drift to disagree about.
+ */
+export function touchProbabilityToward(
+  distanceRatio: number,
+  perSecondVol: number,
+  horizonSeconds: number,
+  /** Per-second log drift. Negative means price is falling. */
+  driftPerSecond: number,
+  /** +1 = barrier above spot, −1 = barrier below spot. */
+  barrierSide: -1 | 0 | 1,
 ): number | null {
   if (!(distanceRatio > 0)) return null;
   if (!(perSecondVol > 0)) return null;
@@ -230,9 +338,27 @@ export function touchProbability(
   const sigmaT = perSecondVol * Math.sqrt(horizonSeconds);
   if (!(sigmaT > 0)) return null;
 
-  const z = distanceRatio / sigmaT;
-  // 2 * (1 - Phi(z)) — the reflection principle for a driftless walk.
-  const p = 2 * (1 - normalCdf(z));
+  const a = distanceRatio;
+  const mu = Number.isFinite(driftPerSecond) ? driftPerSecond : 0;
+  const muT = mu * horizonSeconds;
+
+  // Two cases, because the first-passage density has a different drift term
+  // depending on which way the barrier lies. Collapsing them into one signed
+  // expression is a tempting simplification and it is wrong: it inverts the
+  // exponential term for a barrier below spot and saturates the probability at 1.
+  // Both forms reduce to 2·Φ(−a/σ√T) at μ = 0, which is the driftless model, so
+  // the cases agree where there is no drift to disagree about.
+  let p: number;
+  if (barrierSide >= 0) {
+    // Barrier above: p = Φ((μT − a)/σ√T) + exp(2μa/σ²)·Φ((−a − μT)/σ√T)
+    const tilt = Math.exp(Math.min((2 * mu * a) / (perSecondVol * perSecondVol), 700));
+    p = normalCdf((muT - a) / sigmaT) + tilt * normalCdf((-a - muT) / sigmaT);
+  } else {
+    // Barrier below: the mirror, with μ → −μ.
+    const tilt = Math.exp(Math.min((-2 * mu * a) / (perSecondVol * perSecondVol), 700));
+    p = normalCdf((-muT - a) / sigmaT) + tilt * normalCdf((-a + muT) / sigmaT);
+  }
+
   return Math.min(1, Math.max(0, p));
 }
 

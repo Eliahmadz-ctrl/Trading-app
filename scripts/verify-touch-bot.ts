@@ -16,7 +16,13 @@ import {
   symbolDecimals,
   touchBreakEvenReport,
 } from "../src/lib/touch-bot";
-import { anchorBarrier, estimateVolatility, touchProbability } from "../src/lib/touch";
+import {
+  anchorBarrier,
+  estimateDrift,
+  estimateVolatility,
+  touchProbability,
+  touchProbabilityToward,
+} from "../src/lib/touch";
 
 let pass = 0, fail = 0;
 const check = (label: string, got: unknown, want: unknown, tol = 1e-9) => {
@@ -316,6 +322,87 @@ check(
   poor.barriers.every((b) => asPct(b, 499.08) >= poor.breakEvenDistancePct.notouch - 1e-6),
   true,
 );
+
+// ---------------------------------------------------------------------------
+// Drift: "failing every time the market is going downwards"
+//
+// The driftless reflection principle prices a barrier above spot the same as the
+// mirror one below it. The production record says the bot then picked the side
+// the trend was moving away from. These cases pin the asymmetry.
+// ---------------------------------------------------------------------------
+
+// The probability model must be symmetric when there is no drift to break the
+// symmetry, and must agree with the existing driftless function exactly.
+for (const pct of [0.02, 0.07, 0.3]) {
+  for (const side of [1, -1] as const) {
+    const drifted = touchProbabilityToward(pct / 100, vol.perSecond, 120, 0, side)!;
+    check(`zero drift matches driftless (${pct}%, side ${side})`, drifted, touchProbability(pct / 100, vol.perSecond, 120)!, 1e-9);
+  }
+}
+
+// With a measured downtrend the barrier BELOW spot is likelier to be touched and
+// the one ABOVE is less likely. Live R_100 numbers: drift −3.6e-6/s, vol 1.785e-4/s.
+const liveDrift = -7.2295775595055065e-6 / 2;
+const aboveProb = touchProbabilityToward(0.0003, 0.0001785, 120, liveDrift, 1)!;
+const belowProb = touchProbabilityToward(0.0003, 0.0001785, 120, liveDrift, -1)!;
+check("a downtrend raises a below-spot barrier's probability", belowProb > aboveProb, true);
+check("a downtrend lowers an above-spot barrier's probability", aboveProb < touchProbability(0.0003, 0.0001785, 120)!, true);
+check("the asymmetry is material, not cosmetic", belowProb - aboveProb > 0.03, true);
+
+// estimateDrift must shrink noise and preserve a real trend.
+const noisy = Array.from({ length: 300 }, (_, i) => ({ epoch: 1000 + i * 2, quote: 500 * Math.exp(0.00025 * Math.sin(i * 1.7)) }));
+const flatDrift = estimateDrift(estimateVolatility(noisy)!);
+check("a series with no trend reports near-zero drift", Math.abs(flatDrift.rawPerSecond) < 1e-6, true);
+const trending = Array.from({ length: 300 }, (_, i) => ({ epoch: 1000 + i * 2, quote: 500 * Math.exp(-0.00004 * i * 2 + 0.00025 * Math.sin(i * 1.7)) }));
+const strongDrift = estimateDrift(estimateVolatility(trending)!);
+check("a sustained decline has a real t-statistic", strongDrift.significance < -2, true);
+check("the shrunk drift keeps its sign", strongDrift.perSecond < 0, true);
+check("shrinkage does not invert or exaggerate the trend", Math.abs(strongDrift.perSecond) <= Math.abs(strongDrift.rawPerSecond), true);
+
+// The side must survive the order path's re-anchoring. anchorBarrier used to add
+// the distance unconditionally, rebuilding every barrier ABOVE spot.
+check("anchorBarrier rebuilds above spot", anchorBarrier(487.2, 0.0003, 2, 1) > 487.2, true);
+check("anchorBarrier rebuilds below spot", anchorBarrier(487.2, 0.0003, 2, -1) < 487.2, true);
+check("anchorBarrier preserves the distance either way",
+  Math.abs(Math.abs(anchorBarrier(487.2, 0.0003, 2, 1) - 487.2) - Math.abs(anchorBarrier(487.2, 0.0003, 2, -1) - 487.2)) < 0.011,
+  true);
+
+// End to end: two mirror Touch rungs at identical distance, one above and one
+// below spot, in a falling market. The bot must buy the LOWER one.
+const fallingTicks = Array.from({ length: 300 }, (_, i) => ({
+  epoch: 1000 + i * 2,
+  quote: 487.2 * Math.exp(-0.00004 * i * 2 + 0.00019 * Math.sqrt(2) * Math.sin(i * 1.7)),
+}));
+const fallingVol = estimateVolatility(fallingTicks)!;
+const mirror = chooseTouchTrade({
+  spot: 487.2,
+  vol: fallingVol,
+  horizonSeconds: 120,
+  quotes: [
+    { side: "touch", barrier: 487.2 * 1.0003, payoutRate: 0.2727 },
+    { side: "touch", barrier: 487.2 * 0.9997, payoutRate: 0.2727 },
+  ],
+});
+check("a falling market trades", mirror.action, "trade");
+if (mirror.action === "trade") {
+  check("in a falling market the barrier is below spot", mirror.plan.barrierSide, -1);
+  check("the plan carries its side to the order path", mirror.plan.barrierSide < 0, true);
+  check("the reason names the trend and the side", /falling/.test(mirror.reason) && /below spot/.test(mirror.reason), true);
+}
+// ...and the mirror case must choose above spot, so this is not a hardcoded bias.
+const risingTicks = fallingTicks.map((t, i) => ({ epoch: t.epoch, quote: 487.2 * Math.exp(0.00004 * i * 2 + 0.00019 * Math.sqrt(2) * Math.sin(i * 1.7)) }));
+const risingVol = estimateVolatility(risingTicks)!;
+const mirrorUp = chooseTouchTrade({
+  spot: 487.2,
+  vol: risingVol,
+  horizonSeconds: 120,
+  quotes: [
+    { side: "touch", barrier: 487.2 * 1.0003, payoutRate: 0.2727 },
+    { side: "touch", barrier: 487.2 * 0.9997, payoutRate: 0.2727 },
+  ],
+});
+check("a rising market trades", mirrorUp.action, "trade");
+if (mirrorUp.action === "trade") check("in a rising market the barrier is above spot", mirrorUp.plan.barrierSide, 1);
 
 // ---------------------------------------------------------------------------
 // Barrier re-anchoring: the fix for "Barrier must be at least ... away from the

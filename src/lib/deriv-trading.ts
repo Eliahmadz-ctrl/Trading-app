@@ -185,8 +185,16 @@ export type DerivTradeResult = {
  */
 export type BarrierAnchor = {
   mode: "spot-relative";
-  /** Signed distance from spot as a fraction: +0.0002, or -0.0002 for below. */
+  /** Distance from spot as a fraction of spot, unsigned: 0.0002. */
   distanceRatio: number;
+  /**
+   * Which side of spot to rebuild the barrier on. +1 above, −1 below.
+   *
+   * Separate from the distance because the two are separate facts: the analysis
+   * decides how FAR, and the chosen barrier decides which WAY. Carrying only the
+   * distance silently rebuilt every barrier above spot.
+   */
+  side?: -1 | 0 | 1;
 };
 
 export async function placeDerivTrade(input: {
@@ -238,6 +246,7 @@ export async function placeDerivTrade(input: {
           liveSpot,
           input.barrierAnchor.distanceRatio,
           symbolDecimals(last),
+          input.barrierAnchor.side ?? 1,
         );
       }
     }

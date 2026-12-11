@@ -33,8 +33,10 @@
  */
 
 import {
+  estimateDrift,
   estimateVolatility,
   touchProbability,
+  touchProbabilityToward,
   barrierDistanceAtBreakEven,
   requiredVolatilityMultiple,
   roundToSymbol,
@@ -73,6 +75,17 @@ export type TouchPlan = {
   /** Signed distance from spot as a fraction of spot. */
   distanceRatio: number;
   distancePct: number;
+  /**
+   * Which side of spot the barrier sits on: +1 above, −1 below, 0 on spot.
+   *
+   * This is stored because the barrier is re-anchored at buy time and the ORDER
+   * PATH must rebuild it on the same side. `anchorBarrier` computes
+   * `spot · (1 + distanceRatio)` from an unsigned ratio, so every barrier it
+   * rebuilt sat ABOVE spot — including a Touch barrier that had been chosen
+   * BELOW it. The bot then bought a contract it had not analysed, which is why
+   * a falling market failed the ladder while the analysis said it qualified.
+   */
+  barrierSide: -1 | 0 | 1;
   /** Modelled probability of winning, 0-1. */
   modelledProbability: number;
   /** Break-even probability implied by the quoted payout, 0-1. */
@@ -194,6 +207,28 @@ export { symbolDecimals, roundToSymbol };
  * break-even is 83.3%, and at 92% it is 51.3%. Those are different strategies,
  * and deciding without a quote would mean guessing which one is being run.
  */
+/**
+ * One sentence describing whether the barrier is on the side the market is
+ * moving toward.
+ *
+ * Kept terse because it repeats on every cycle's decision line, but it has to be
+ * there: the whole point of the drift term is that "0.03% away" means two
+ * different things depending on which side of spot it sits.
+ */
+function driftNote(barrierSide: -1 | 0 | 1, drift: { perSecond: number; significance: number }): string {
+  const strong = Math.abs(drift.significance) >= 2;
+  if (barrierSide === 0 || !strong || drift.perSecond === 0) {
+    return "No reliable trend, so both sides of spot are priced the same and the choice is on distance alone.";
+  }
+  const falling = drift.perSecond < 0;
+  const toward = (falling && barrierSide < 0) || (!falling && barrierSide > 0);
+  const lean = falling ? "falling" : "rising";
+  const side = barrierSide > 0 ? "above" : "below";
+  return toward
+    ? `The market is ${lean} (t=${drift.significance.toFixed(1)}) and this barrier is ${side} spot, so the trend is carrying price toward it.`
+    : `The market is ${lean} (t=${drift.significance.toFixed(1)}) and this barrier is ${side} spot, so price is being carried away from it — the drift model already discounts that, which is why the clearance here is thinner than the distance suggests.`;
+}
+
 export function chooseTouchTrade(input: {
   spot: number;
   vol: VolatilityEstimate;
@@ -244,6 +279,17 @@ export function chooseTouchTrade(input: {
   /** Payouts seen, so a demand refusal can quote the best one offered. */
   const seenPayouts: number[] = [];
 
+  /**
+   * The trend the probability model is allowed to believe in.
+   *
+   * Shrunk toward zero by its own significance, so a short noisy lean barely
+   * moves the ranking while a sustained move dominates it. When it is noise the
+   * model is driftless, which is the same answer as before this existed — the
+   * point is not to add a trend, it is to stop pretending every barrier above
+   * spot is as good as the mirror one below it.
+   */
+  const drift = estimateDrift(vol);
+
   for (const quote of input.quotes) {
     if (quote.side === "touch" && !config.allowTouch) { dropped.side += 1; continue; }
     if (quote.side === "notouch" && !config.allowNoTouch) { dropped.side += 1; continue; }
@@ -257,7 +303,22 @@ export function chooseTouchTrade(input: {
       continue;
     }
 
-    const pTouch = touchProbability(distanceRatio, vol.perSecond, horizonSeconds);
+    // Which side of spot this barrier is on, and the probability of TOUCHING it.
+    //
+    // Both are needed. The driftless model treats a barrier above and below spot
+    // as equally likely, so it ranked them identically and picked whichever came
+    // first — and in a market that was falling, the barrier it picked was the one
+    // the trend was carrying price away from. Passing the side lets the model
+    // credit a barrier the drift is moving toward and discount the mirror one.
+    const barrierSide: -1 | 0 | 1 =
+      quote.barrier > spot ? 1 : quote.barrier < spot ? -1 : 0;
+    const pTouch = touchProbabilityToward(
+      distanceRatio,
+      vol.perSecond,
+      horizonSeconds,
+      drift.perSecond,
+      barrierSide,
+    );
     if (pTouch === null) continue;
     const modelledProbability = quote.side === "touch" ? pTouch : 1 - pTouch;
 
@@ -294,6 +355,7 @@ export function chooseTouchTrade(input: {
       barrier: quote.barrier,
       distanceRatio,
       distancePct,
+      barrierSide,
       modelledProbability,
       breakEven,
       clearance,
@@ -338,7 +400,24 @@ export function chooseTouchTrade(input: {
   // set is often exactly one rung, in which case the policy changes nothing. It
   // changes the choice when several rungs qualify, and there the higher win
   // probability is the cheaper way to be wrong.
-  const byDistance = [...candidates].sort((a, b) => a.distanceRatio - b.distanceRatio);
+  // Distance first, then — for two rungs the SAME distance away — the one the
+  // drift favours.
+  //
+  // Without that second key the tie is broken by insertion order, and the probe
+  // set has always added `spot + offset` before `spot - offset`. So on a symbol
+  // where the up and down rungs round to exactly the same distance, which is the
+  // common case at tick resolution, EVERY tie was resolved above spot. In a
+  // market that had been falling the bot then took the barrier the trend was
+  // carrying price away from, at the same measured probability as the mirror —
+  // the systematic "fails whenever the market drops" pattern, and not a tie at
+  // all once the drift is taken into account.
+  const byDistance = [...candidates].sort((a, b) => {
+    const byDist = a.distanceRatio - b.distanceRatio;
+    if (Math.abs(byDist) > 1e-12) return byDist;
+    // Higher modelled probability first; on a true driftless tie this is a no-op
+    // and the order is unchanged.
+    return b.modelledProbability - a.modelledProbability;
+  });
   const qualified = byDistance.filter((candidate) => candidate.clearance >= config.minClearance);
   const best =
     config.barrierPolicy === "nearest"
@@ -386,6 +465,10 @@ export function chooseTouchTrade(input: {
       `${(best.breakEven * 100).toFixed(1)}% break-even: +${(best.clearance * 100).toFixed(1)} points clearance, ` +
       `EV ${(best.expectedValue * 100).toFixed(2)}% per trade. ` +
       `${qualified.length} of ${input.quotes.length} quoted rungs qualified; this is the nearest of them. ` +
+      // Say which way the market is leaning and which side of spot the barrier
+      // sits on. Without this the desk cannot tell a trade WITH the trend from one
+      // against it, and those are not the same bet at the same distance.
+      `${driftNote(best.barrierSide, drift)} ` +
       `Treat the clearance as a hypothesis, not a result: the model is ${best.modelBias} on this side ` +
       `because it assumes continuous monitoring and real ticks are sampled.`,
   };
@@ -1169,7 +1252,13 @@ export async function runTouchCycle(input: {
       // right now. Sending the level measured at quote time is what got orders
       // refused with "barrier must be at least ... away from the spot" whenever the
       // handshake outlasted the barrier's own distance.
-      barrierAnchor: { mode: "spot-relative", distanceRatio: decision.plan.distanceRatio },
+      barrierAnchor: {
+        mode: "spot-relative",
+        distanceRatio: decision.plan.distanceRatio,
+        // Rebuild on the same side the analysis chose. Omitting this put every
+        // re-anchored barrier above spot.
+        side: decision.plan.barrierSide,
+      },
       barrier: decision.plan.barrier,
       stake: orderStake,
       duration: input.durationMinutes,
