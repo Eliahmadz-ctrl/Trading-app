@@ -397,5 +397,5 @@ would ever say so.
 
 ---
 
-*Generated from commit `35840a1`. The zip beside this file is the complete tracked
-source at that commit.*
+*The bundle this came from opens with the commit it was generated from. Rebuild it
+with `npm run bundle:text`; the file is a deterministic function of the tracked tree.*
