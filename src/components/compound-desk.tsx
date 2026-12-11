@@ -6,6 +6,7 @@ import { MicroStat, Rail, StatCard, ToggleRow } from "@/components/desk-widgets"
 import { useNow } from "@/lib/use-now";
 import type { CompoundDesk } from "@/lib/compound-engine";
 import { unaffordableEntry } from "@/lib/compound-ladder";
+import { MARKETS } from "@/lib/analysis";
 
 type CompoundConfigShape = CompoundDesk["config"];
 
@@ -693,6 +694,44 @@ export function CompoundDesk({
                 {running ? "saves apply to the next entry" : "editable"}
               </span>
             </div>
+            {/*
+              The instrument. It was not missing from the engine — `updateCompoundConfig`
+              has always accepted `symbol` and the cycle reads it — but it was missing
+              from this panel, so the ladder could only ever run Volatility 100 and the
+              only way to change it was to edit the database. The Touch desk above has
+              had a market picker all along; two desks on one page disagreeing about
+              what is configurable is the defect.
+            */}
+            <label className="mt-2 block">
+              <span className="block text-[9px] uppercase tracking-[0.1em] text-slate-500">Instrument</span>
+              <select
+                value={form.symbol ?? config.symbol}
+                onChange={(event) => void saveConfig({ symbol: event.target.value })}
+                disabled={busy !== null}
+                className="field mt-0.5 w-full !py-1 text-[11.5px]"
+                aria-label="Instrument"
+              >
+                {Object.entries(MARKETS).map(([symbol, meta]) => (
+                  <option key={symbol} value={symbol}>
+                    {symbol} · {meta.name}
+                  </option>
+                ))}
+              </select>
+              {/*
+                Changing the symbol mid-run is allowed, and the copy says so rather
+                than locking the control: the rung's stake is the ladder's, not the
+                instrument's, so a switch takes effect on the next entry. What it
+                must not do is change the meaning of a rung that is already open —
+                that leg settles on the contract that exists, at the symbol recorded
+                on it.
+              */}
+              {running ? (
+                <span className="mt-1 block text-[9.5px] leading-snug text-slate-600">
+                  Applies to the next entry.
+                  {desk.openLeg ? ` The open ${desk.openLeg.symbol} leg settles on its own contract.` : ""}
+                </span>
+              ) : null}
+            </label>
             <div className="mt-2 grid grid-cols-2 gap-1.5">
               {([
                 // 0.35 is Deriv's own minimum stake, so it is the smallest
