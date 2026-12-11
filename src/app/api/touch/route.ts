@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import {
+  estimateDrift,
   estimateVolatility,
   touchProbability,
+  touchProbabilityToward,
   requiredVolatilityMultiple,
   barrierDistanceAtBreakEven,
 } from "@/lib/touch";
@@ -74,15 +76,30 @@ export async function GET(request: Request) {
   }
 
   // ---- model probability across a distance ladder -----------------
+  //
+  // Reported for BOTH sides of spot, because they are no longer the same number.
+  // The bot trades on the drifted probability, and this endpoint used to publish
+  // the driftless one — so the analysis page showed 87.8% for a barrier the desk
+  // was pricing at 91.8%, with nothing on screen to explain the gap. The drift
+  // figure and its significance are published alongside so the divergence is
+  // attributable rather than mysterious.
+  const drift = estimateDrift(vol);
   const distances = [0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 1, 2];
   const modelLadder = distances.map((pctMove) => {
     const ratio = pctMove / 100;
-    const p = touchProbability(ratio, vol.perSecond, horizon);
+    const above = touchProbabilityToward(ratio, vol.perSecond, horizon, drift.perSecond, 1);
+    const below = touchProbabilityToward(ratio, vol.perSecond, horizon, drift.perSecond, -1);
+    const driftless = touchProbability(ratio, vol.perSecond, horizon);
     return {
       movePct: pctMove,
       barrierPrice: Number((spot * (1 + ratio)).toFixed(5)),
-      touchProbability: p,
-      noTouchProbability: p === null ? null : 1 - p,
+      // The path the bot trades: a barrier above spot in a rising market, below
+      // in a falling one. Kept as the headline figure for compatibility.
+      touchProbability: above,
+      noTouchProbability: above === null ? null : 1 - above,
+      aboveSpot: { touchProbability: above, noTouchProbability: above === null ? null : 1 - above },
+      belowSpot: { touchProbability: below, noTouchProbability: below === null ? null : 1 - below },
+      driftless,
     };
   });
 
@@ -218,6 +235,17 @@ export async function GET(request: Request) {
     spot,
     horizonSeconds: horizon,
     tickCount: ticks.length,
+    drift: {
+      perSecond: drift.perSecond,
+      rawPerSecond: drift.rawPerSecond,
+      significance: drift.significance,
+      /** Over `horizonSeconds`, as a percentage of spot. */
+      overHorizonPct: drift.perSecond * horizon * 100,
+      note:
+        Math.abs(drift.significance) >= 2
+          ? "A trend is being measured and the probability model uses it: barriers the drift is moving toward are priced higher than the mirror barrier."
+          : "The measured drift is not distinguishable from noise, so the model is driftless and both sides of spot are priced the same.",
+    },
     volatility: {
       perTickPct: vol.perTick * 100,
       perSecond: vol.perSecond,
@@ -228,10 +256,20 @@ export async function GET(request: Request) {
       meanAbsPct: vol.meanAbs * 100,
     },
     model: {
-      method: "reflection principle: P(touch) = 2 * (1 - Phi(d / (sigma * sqrt(T))))",
+      // The method string has to describe the maths actually used. It said
+      // "driftless" while the ladder was trading a drifted probability, which is
+      // the same class of defect as a refusal naming the wrong filter: a confident
+      // statement about a model that is not the one running.
+      method:
+        "drifted first-passage: P(hit a) = Phi((mu*T - a)/(sigma*sqrt(T))) + " +
+        "exp(2*mu*a/sigma^2) * Phi((-a - mu*T)/(sigma*sqrt(T))), which reduces to the " +
+        "reflection principle 2*(1 - Phi(a/(sigma*sqrt(T)))) when mu = 0",
       assumption:
-        "Continuous monitoring of a driftless random walk with constant volatility. Real ticks are " +
-        "discrete and volatility varies, so the touch figure is slightly optimistic for a buyer.",
+        "Continuous monitoring of a random walk with constant volatility and a constant drift. The " +
+        "drift is shrunk toward zero by its own significance, so it only enters the model when the " +
+        "sample supports it. Real ticks are discrete, so the touch figure stays optimistic for a buyer. " +
+        "Probabilities are reported per side: the barrier above spot and the mirror barrier below it are " +
+        "only equal when the drift is zero.",
       ladder: modelLadder,
     },
     availableContracts: ladder.slice(0, 20),
