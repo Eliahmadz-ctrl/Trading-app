@@ -44,10 +44,10 @@ top meets the constraints before the code, which is the order the documents ask 
 | `PULSEBOT … ONE TEXT FILE` header | Manifest, format, and rebuild instructions for the next agent |
 | `REPLICATION-SPEC.md` | The ten non-negotiable constraints, six defects that shaped the code, load-bearing architecture, unsolved problems |
 | `src/` (74 files) | App Router pages, 20 API routes, 15 client desks, engines, Deriv transport, DB schema + bootstrap |
-| `scripts/` (21 files) | 17 verify suites, embedded-Postgres bootstrap, three Deriv mocks, standalone staging, this bundler |
+| `scripts/` (23 files) | 17 verify suites, embedded-Postgres bootstrap, three Deriv mocks, standalone staging, this bundler |
 | `package.json` + `package-lock.json` | Build definition, exact dependency tree (`npm ci` reproduces it) |
 
-114 files, roughly 1.5 MB of source. No `node_modules`, no `.next`, no database, no
+115 files, roughly 1.5 MB of source. No `node_modules`, no `.next`, no database, no
 `.env`, no secrets — none of those are tracked, and the bundler reads `git ls-files`
 rather than walking the disk, so headless build output cannot leak in.
 
@@ -74,8 +74,8 @@ markers, with no git and no zip involved, then built and run:
 
 | Check | Result |
 |---|---|
-| Round-trip of all files against `git ls-files` | **114 / 114 byte-identical**, no extras |
-| Reconstruction from the text file alone | 114 files, paths and contents intact |
+| Round-trip of all files against `git ls-files` | **115 / 115 byte-identical**, no extras |
+| Reconstruction from the text file alone | 115 files, paths and contents intact |
 | `npm ci` from the reconstructed lockfile | clean, Next 16.4.6 |
 | `npx tsc --noEmit` | clean |
 | `npm run build` | compiled, 17 chunks staged |
