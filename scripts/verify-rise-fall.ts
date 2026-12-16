@@ -93,9 +93,17 @@ for (const [label, run] of [["downtrend", downRun], ["uptrend", upRun], ["flat",
   if (run.modelledProbability === null) { fail++; console.log("FAIL", label, "has no modelled probability"); continue; }
   pass++;
 
-  // Φ(drift·√T / vol), recomputed from the figures the analysis reports.
-  const recomputed = normalCdf((run.driftPerSecond! * Math.sqrt(run.horizonSeconds)) / run.volPerSecond!);
-  near(`${label}: probability is Φ(drift·√T / vol)`, run.modelledProbability, Math.max(recomputed, 1 - recomputed), 1e-6);
+  // z = μ·√T / √(σ² + T·seμ²), recomputed from the figures the analysis
+  // reports. The seμ term is what stops a long horizon quoting a certainty the
+  // tape cannot support; at these tick counts it moves the answer by ~0.02
+  // points, but it has to be in the pin or the pin stops describing the model.
+  const t = run.horizonSeconds;
+  const recomputed = normalCdf(
+    (run.driftPerSecond! * Math.sqrt(t)) /
+      Math.sqrt(run.volPerSecond! ** 2 + t * run.driftStandardError! ** 2),
+  );
+  near(`${label}: probability is Φ(μ·√T / √(σ² + T·seμ²))`,
+    run.modelledProbability, Math.max(recomputed, 1 - recomputed), 1e-6);
 
   // The gate is modelled probability minus 1/(1+payoutRate).
   near(`${label}: clearance is probability minus break-even`,
@@ -124,6 +132,27 @@ check("5 ticks on a 2-second symbol is a 10-second horizon", slow.horizonSeconds
 check("5 ticks on a 1-second symbol is a 5-second horizon", fast.horizonSeconds, 5);
 check("a minute unit is read as minutes", analyzeTicks(tape(60, 0, 1e-4, 2), { ...base, durationUnit: "m" }).horizonSeconds, 300);
 check("a second unit is read as seconds", analyzeTicks(tape(60, 0, 1e-4, 2), { ...base, durationUnit: "s" }).horizonSeconds, 5);
+check("an hour unit is read as hours", analyzeTicks(tape(60, 0, 1e-4, 2), { ...base, durationUnit: "h" }).horizonSeconds, 18000);
+check("a day unit is read as days", analyzeTicks(tape(60, 0, 1e-4, 2), { ...base, durationUnit: "d" }).horizonSeconds, 432000);
+
+/* ---------------------------------------------------------------- */
+/* 4b. A long horizon cannot manufacture certainty                   */
+/* ---------------------------------------------------------------- */
+
+// The gate is Φ(μ·√T / √(σ² + T·seμ²)). Drop the seμ term and z grows without
+// bound, so a five-day contract would quote ~100% from four minutes of tape
+// and fire on every tick. With it, z is increasing in T but saturates at the
+// trend's own significance, so confidence can never exceed what the tape's
+// signal supports — and a weakly-trending tape stays weakly confident however
+// long the contract runs.
+const weaklyTrending = tape(200, 2e-6, 5e-5, 2);
+const shortWeak = analyzeTicks(weaklyTrending, base);
+const longWeak = analyzeTicks(weaklyTrending, { ...base, duration: 5, durationUnit: "d" });
+check("the short contract still reads a 10-second horizon", shortWeak.horizonSeconds, 10);
+check("a five-day horizon cannot quote certainty from four minutes of tape",
+  longWeak.modelledProbability! < 0.999, true);
+check("…and it never passes the trend's own t-statistic as a bound",
+  longWeak.modelledProbability! <= normalCdf(Math.abs(longWeak.driftSignificance!)) + 1e-3, true);
 
 /* ---------------------------------------------------------------- */
 /* 5. Every refusal names its own cause                               */

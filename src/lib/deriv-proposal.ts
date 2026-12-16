@@ -94,6 +94,37 @@ const REQUIRES_SELECTED_TICK: ReadonlySet<string> = new Set(["TICKHIGH", "TICKLO
 export const DURATION_UNITS = ["d", "m", "s", "h", "t"] as const;
 export type DurationUnit = (typeof DURATION_UNITS)[number];
 
+/**
+ * How far each unit may go, expressed in that unit's own quantity.
+ *
+ * Deriv's schema bounds `duration` at 0…99999999 for *every* unit and leaves
+ * the real limits to `contracts_for`, where `min_contract_duration` and
+ * `max_contract_duration` differ by symbol and contract. These are the desk's
+ * own rails instead: wide enough to reach anything the Rise/Fall form offers,
+ * tight enough that a fat-fingered `30000` cannot be written to config. When
+ * the exact gateway limit matters, `contracts_for` is the authority.
+ *
+ * A single shared range is what locked the form to ticks — "10" means ten
+ * ticks but ten days, so the clamp has to know the unit it is clamping for.
+ */
+export const DURATION_LIMITS: Record<string, { min: number; max: number }> = {
+  t: { min: 1, max: 10 },
+  s: { min: 1, max: 2_592_000 }, // 30 days
+  m: { min: 1, max: 43_200 }, // 30 days
+  h: { min: 1, max: 720 }, // 30 days
+  d: { min: 1, max: 30 },
+};
+
+/** Bounds for `duration` in `unit`, falling back to the tick range. */
+export function durationLimits(unit: string | null | undefined): { min: number; max: number } {
+  return DURATION_LIMITS[unit ?? "t"] ?? DURATION_LIMITS.t;
+}
+
+/** True when `value` is one of the five units Deriv's schema will accept. */
+export function isDurationUnit(value: string): value is DurationUnit {
+  return (DURATION_UNITS as readonly string[]).includes(value);
+}
+
 export type LimitOrder = {
   stopLoss?: number;
   takeProfit?: number;

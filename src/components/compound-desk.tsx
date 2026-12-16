@@ -6,7 +6,7 @@ import { MicroStat, Rail, StatCard, ToggleRow } from "@/components/desk-widgets"
 import { useNow } from "@/lib/use-now";
 import type { CompoundDesk } from "@/lib/compound-engine";
 import { unaffordableEntry } from "@/lib/compound-ladder";
-import { MARKETS } from "@/lib/analysis";
+import { useInstruments } from "@/lib/use-instruments";
 
 type CompoundConfigShape = CompoundDesk["config"];
 
@@ -104,6 +104,7 @@ export function CompoundDesk({
   const [form, setForm] = useState<Partial<CompoundConfigShape>>({});
   const [toast, setToast] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
   const now = useNow();
+  const { instruments } = useInstruments();
 
   const { config, state, projection } = desk;
   const running = state.running;
@@ -711,9 +712,9 @@ export function CompoundDesk({
                 className="field mt-0.5 w-full !py-1 text-[11.5px]"
                 aria-label="Instrument"
               >
-                {Object.entries(MARKETS).map(([symbol, meta]) => (
+                {instruments.map(({ symbol, name }) => (
                   <option key={symbol} value={symbol}>
-                    {symbol} · {meta.name}
+                    {symbol} · {name}
                   </option>
                 ))}
               </select>

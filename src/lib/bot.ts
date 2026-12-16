@@ -29,6 +29,7 @@ import {
   legacyTicksSince,
 } from "@/lib/deriv-legacy";
 import { DerivError, explainDerivFailure, derivAppId } from "@/lib/deriv-auth";
+import { durationLimits, isDurationUnit } from "@/lib/deriv-proposal";
 import { resolveDerivAccounts } from "@/lib/deriv-accounts";
 import { currentOAuthToken, resolveOAuthAccounts, revokeOAuthGrant } from "@/lib/deriv-oauth-accounts";
 import { derivApps } from "@/db/schema";
@@ -1164,7 +1165,7 @@ export async function armLive(armed: boolean) {
 /* ------------------------------------------------------------------ */
 
 export async function updateConfig(patch: Partial<BotConfig>): Promise<BotConfig> {
-  await ensureRows();
+  const { config: current } = await ensureRows();
   const allowed: Partial<BotConfig> = {};
   const numericKeys: (keyof BotConfig)[] = [
     "symbol",
@@ -1204,8 +1205,20 @@ export async function updateConfig(patch: Partial<BotConfig>): Promise<BotConfig
     const value = patch[key];
     if (typeof value === "boolean") (allowed as Record<string, unknown>)[key] = value;
   }
-  // hard safety clamps
-  if (typeof allowed.duration === "number") allowed.duration = Math.max(1, Math.min(10, Math.round(allowed.duration)));
+  // Deriv's proposal schema accepts exactly five duration units and rejects the
+  // whole request for anything else, so an unknown one is dropped rather than
+  // written — the stored unit survives untouched instead of being corrupted.
+  if (typeof allowed.durationUnit === "string" && !isDurationUnit(allowed.durationUnit)) {
+    delete allowed.durationUnit;
+  }
+  // Duration bounds are per unit: "10" means ten ticks on one setting and ten
+  // days on another. Clamping against one fixed range is what locked the form
+  // to ticks in the first place.
+  if (typeof allowed.duration === "number") {
+    const unit = allowed.durationUnit ?? current.durationUnit ?? "t";
+    const { min, max } = durationLimits(unit);
+    allowed.duration = Math.max(min, Math.min(max, Math.round(allowed.duration)));
+  }
   if (typeof allowed.stake === "number") allowed.stake = Math.max(0.35, Math.min(50, allowed.stake));
   if (typeof allowed.maxStake === "number") allowed.maxStake = Math.max(0.35, Math.min(200, allowed.maxStake));
   // Clearance is a probability, so it is clamped as one. Touch ships0.03;

@@ -243,6 +243,12 @@ export function estimateDrift(vol: VolatilityEstimate): {
   rawPerSecond: number;
   /** t-statistic of the raw estimate. |t| < ~2 means noise. */
   significance: number;
+  /**
+   * Standard error of the per-second drift — how far the estimate itself
+   * wobbles. The horizon needs it: past the span of the tape, uncertainty in
+   * the drift dominates the price noise and confidence has to stop growing.
+   */
+  standardErrorPerSecond: number;
 } {
   const n = Math.max(vol.samples, 1);
   const rawPerTick = vol.drift;
@@ -250,7 +256,7 @@ export function estimateDrift(vol: VolatilityEstimate): {
   const standardError = perTickVol / Math.sqrt(n);
   // Guard the degenerate case: a flat series has no trend to measure.
   if (!(standardError > 0) || !Number.isFinite(rawPerTick)) {
-    return { perSecond: 0, rawPerSecond: 0, significance: 0 };
+    return { perSecond: 0, rawPerSecond: 0, significance: 0, standardErrorPerSecond: 0 };
   }
   const t = rawPerTick / standardError;
 
@@ -275,6 +281,7 @@ export function estimateDrift(vol: VolatilityEstimate): {
     perSecond: shrunkPerTick / secondsPerTick,
     rawPerSecond: rawPerTick / secondsPerTick,
     significance: t,
+    standardErrorPerSecond: standardError / secondsPerTick,
   };
 }
 

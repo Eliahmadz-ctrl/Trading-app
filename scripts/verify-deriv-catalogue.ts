@@ -13,6 +13,7 @@ import {
 } from "../src/lib/analysis";
 import {
   buildProposal, contractRequirements, isContractType, CONTRACT_TYPES, ProposalError,
+  DURATION_UNITS, durationLimits, isDurationUnit,
 } from "../src/lib/deriv-proposal";
 import { CONTRACTS, CONTRACTS_BY_CODE } from "../src/lib/contracts";
 import {
@@ -240,6 +241,23 @@ check("duration_unit default is ticks", buildProposal({
 }).duration_unit, "t");
 ok("an unknown duration_unit is refused",
   (() => { try { buildProposal({ contractType: "CALL", underlyingSymbol: "R_100", duration: 5, durationUnit: "x" }); return false; } catch { return true; } })());
+
+// Deriv's schema names exactly five units; an unlisted one is a malformed
+// request, not a value to round into range.
+check("Deriv's five duration units are the ones on offer",
+  [...DURATION_UNITS], ["d", "m", "s", "h", "t"]);
+check("every unit Deriv accepts is recognised", DURATION_UNITS.every(isDurationUnit), true);
+check("anything else is not", isDurationUnit("x") || isDurationUnit("ticks"), false);
+
+// A single shared clamp is what locked the form to ticks: "10" is ten ticks on
+// one unit and ten days on another, so each unit carries its own bounds.
+check("tick duration keeps its 1–10 range", durationLimits("t"), { min: 1, max: 10 });
+check("an unknown unit falls back to the tick range", durationLimits("x"), { min: 1, max: 10 });
+check("no time unit is capped at the old tick ceiling",
+  ["s", "m", "h", "d"].every((unit) => durationLimits(unit).max > 10), true);
+const secondsPer: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
+check("every time unit reaches the same 30-day ceiling",
+  ["s", "m", "h", "d"].every((unit) => durationLimits(unit).max * secondsPer[unit] === 30 * 86400), true);
 ok("an unknown contract type is refused",
   (() => { try { buildProposal({ contractType: "NOT_A_CONTRACT", underlyingSymbol: "R_100", duration: 5 }); return false; } catch { return true; } })());
 ok("a non-positive stake is refused",

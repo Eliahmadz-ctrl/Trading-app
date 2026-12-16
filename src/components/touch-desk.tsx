@@ -13,7 +13,7 @@ type EngineMode = "paper" | "demo" | "live";
 
 type PreflightStep = { id: string; label: string; ok: boolean; detail: string };
 type PreflightResult = { mode: string; ok: boolean; failed: string | null; summary: string; steps: PreflightStep[] };
-import { MARKETS } from "@/lib/analysis";
+import { useInstruments } from "@/lib/use-instruments";
 
 /**
  * Touch / No Touch desk.
@@ -81,6 +81,7 @@ function verdictPill(verdict: TouchLedgerRow["verdict"]) {
 
 export function TouchDesk({ initial }: { initial: TouchDeskState }) {
   const [desk, setDesk] = useState<TouchDeskState>(initial);
+  const { instruments } = useInstruments();
   const [measurement, setMeasurement] = useState<Measurement | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   // Funded-mode diagnostic state. Declared with the other hooks because
@@ -475,9 +476,9 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
                 className="field !w-auto !py-1.5 text-[11.5px]"
                 aria-label="Market"
               >
-                {Object.entries(MARKETS).map(([symbol, meta]) => (
+                {instruments.map(({ symbol, name }) => (
                   <option key={symbol} value={symbol}>
-                    {meta.name}
+                    {name}
                   </option>
                 ))}
               </select>

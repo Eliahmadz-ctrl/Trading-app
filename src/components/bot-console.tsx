@@ -7,6 +7,8 @@ import { useLiveSymbol } from "@/lib/deriv-stream";
 import type { Analysis, Tick } from "@/lib/analysis";
 import { MARKETS } from "@/lib/analysis";
 import type { BacktestResult, BotState, ConfigDTO, OAuthStatusDTO } from "@/lib/types";
+import { durationLimits } from "@/lib/deriv-proposal";
+import { useInstruments } from "@/lib/use-instruments";
 import { EquityCurve, Gauge, Meter, PriceChart } from "@/components/charts";
 import { SignalCard } from "@/components/signal-card";
 import { MicroStat, Rail, StatCard, ToggleRow } from "@/components/desk-widgets";
@@ -90,6 +92,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
   const [armText, setArmText] = useState("");
   const [autoSaved, setAutoSaved] = useState<number | null>(null);
   const [backtest, setBacktest] = useState<BacktestResult | null>(null);
+  const { instruments } = useInstruments();
 
   const refresh = useCallback(async () => {
     try {
@@ -443,9 +446,9 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
                 className="field !w-auto !py-1.5 text-[11.5px]"
                 aria-label="Market"
               >
-                {Object.entries(MARKETS).map(([symbol, meta]) => (
+                {instruments.map(({ symbol, name }) => (
                   <option key={symbol} value={symbol}>
-                    {meta.name}
+                    {name}
                   </option>
                 ))}
               </select>
@@ -758,7 +761,11 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
           <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
             <NumberField label="Stake (USD)" value={Number(value("stake"))} step={0.25} min={0.35} max={50} onChange={(next) => setValue("stake", next)} />
             <NumberField label="Max stake" value={Number(value("maxStake"))} step={0.5} min={0.35} max={200} onChange={(next) => setValue("maxStake", next)} />
-            <NumberField label="Duration (ticks)" value={Number(value("duration"))} step={1} min={1} max={10} onChange={(next) => setValue("duration", Math.round(next))} />
+            <DurationField
+              duration={Number(value("duration"))}
+              durationUnit={String(value("durationUnit") ?? "t")}
+              onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
+            />
             <NumberField label="Payout rate" value={Number(value("payoutRate"))} step={0.01} min={0.5} max={1.2} onChange={(next) => setValue("payoutRate", next)} />
             <NumberField
               label="Min clearance (pts)"
@@ -1152,6 +1159,75 @@ function NumberField({
         onChange={(event) => onChange(Number(event.target.value))}
         className="field mono !py-1.5 !text-[12px]"
       />
+    </label>
+  );
+}
+
+/** Deriv's five `duration_unit` values, labelled the way its own form labels them. */
+const DURATION_UNIT_CHOICES: Array<[string, string]> = [
+  ["t", "Ticks"],
+  ["s", "Seconds"],
+  ["m", "Minutes"],
+  ["h", "Hours"],
+  ["d", "Days"],
+];
+
+/**
+ * Duration exactly as Deriv's form asks for it: a quantity plus one of the five
+ * units its proposal schema accepts.
+ *
+ * The unit is not cosmetic. "10" is ten ticks on one setting and ten days on
+ * another, so both the gateway and `horizonSecondsFor` read the same pair — a
+ * field that only ever offered ticks made every other unit unreachable, and the
+ * server clamped against a single 1–10 range that only made sense for ticks.
+ */
+function DurationField({
+  duration,
+  durationUnit,
+  onChange,
+}: {
+  duration: number;
+  durationUnit: string;
+  onChange: (patch: Partial<ConfigDTO>) => void;
+}) {
+  const unit = durationUnit || "t";
+  const limits = durationLimits(unit);
+  return (
+    <label>
+      <span className="field-label">Duration</span>
+      <div className="flex gap-1.5">
+        <input
+          type="number"
+          value={Number.isFinite(duration) ? duration : ""}
+          step={1}
+          min={limits.min}
+          max={limits.max}
+          onChange={(event) => {
+            const raw = Number(event.target.value);
+            if (!Number.isFinite(raw)) return;
+            onChange({ duration: Math.max(limits.min, Math.min(limits.max, Math.round(raw))) });
+          }}
+          className="field mono !py-1.5 !text-[12px] min-w-0 flex-1"
+        />
+        <select
+          value={unit}
+          onChange={(event) => {
+            const nextUnit = event.target.value;
+            const nextLimits = durationLimits(nextUnit);
+            // Carry the quantity across and re-clamp it: switching from Days to
+            // Ticks must not leave "30" sitting in a field whose maximum is 10.
+            const carried = Math.max(nextLimits.min, Math.min(nextLimits.max, Math.round(duration)));
+            onChange({ durationUnit: nextUnit, duration: carried });
+          }}
+          className="field !py-1.5 !text-[12px] flex-1"
+        >
+          {DURATION_UNIT_CHOICES.map(([code, label]) => (
+            <option key={code} value={code}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </div>
     </label>
   );
 }

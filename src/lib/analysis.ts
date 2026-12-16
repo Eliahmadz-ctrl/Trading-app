@@ -73,6 +73,12 @@ export type Analysis = {
   driftPerSecond: number | null;
   /** t-statistic of the raw drift estimate. |t| < ~2 means the drift is noise. */
   driftSignificance: number | null;
+  /**
+   * Standard error of `driftPerSecond` — how far the drift estimate itself
+   * wobbles. The horizon divides by it, so a contract longer than the tape can
+   * support stops gaining confidence instead of running away towards 100%.
+   */
+  driftStandardError: number | null;
   /** Per-second log volatility the model used. */
   volPerSecond: number | null;
   /** Contract length in seconds — the horizon the probability was computed over. */
@@ -181,9 +187,28 @@ export const MARKETS: Record<string, MarketMeta> = {
   RDBEAR: { name: "Range Break Bear Index", short: "RB Bear", tickSeconds: 2, source: "bundled" },
 
   // Crash / Boom indices — 2-second cadence with a periodic spike.
+  //
+  // Deriv's family runs 50 / 99 / 100 / 150 / 200 / 300 / 500 / 600 / 900 /
+  // 1000, and the API code does not follow a pattern you can apply to the
+  // number: the older 300 / 500 / 1000 (and 150) carry an `N`, while 50, 99,
+  // 100 and 200 do not. Every code below is the one Deriv's own
+  // `active_symbols` reports rather than a suffix guessed from the rest.
+  // 600 and 900 are deliberately absent — their codes could not be confirmed
+  // from here — and `discoverSynthetics()` adds them at runtime once Deriv
+  // answers, which is also what keeps this list honest if a code changes.
+  CRASH50: { name: "Crash 50 Index", short: "Crash 50", tickSeconds: 2, source: "bundled" },
+  CRASH99: { name: "Crash 99 Index", short: "Crash 99", tickSeconds: 2, source: "bundled" },
+  CRASH100: { name: "Crash 100 Index", short: "Crash 100", tickSeconds: 2, source: "bundled" },
+  CRASH150N: { name: "Crash 150 Index", short: "Crash 150", tickSeconds: 2, source: "bundled" },
+  CRASH200: { name: "Crash 200 Index", short: "Crash 200", tickSeconds: 2, source: "bundled" },
   CRASH300N: { name: "Crash 300 Index", short: "Crash 300", tickSeconds: 2, source: "bundled" },
   CRASH500N: { name: "Crash 500 Index", short: "Crash 500", tickSeconds: 2, source: "bundled" },
   CRASH1000N: { name: "Crash 1000 Index", short: "Crash 1000", tickSeconds: 2, source: "bundled" },
+  BOOM50: { name: "Boom 50 Index", short: "Boom 50", tickSeconds: 2, source: "bundled" },
+  BOOM99: { name: "Boom 99 Index", short: "Boom 99", tickSeconds: 2, source: "bundled" },
+  BOOM100: { name: "Boom 100 Index", short: "Boom 100", tickSeconds: 2, source: "bundled" },
+  BOOM150N: { name: "Boom 150 Index", short: "Boom 150", tickSeconds: 2, source: "bundled" },
+  BOOM200: { name: "Boom 200 Index", short: "Boom 200", tickSeconds: 2, source: "bundled" },
   BOOM300N: { name: "Boom 300 Index", short: "Boom 300", tickSeconds: 2, source: "bundled" },
   BOOM500N: { name: "Boom 500 Index", short: "Boom 500", tickSeconds: 2, source: "bundled" },
   BOOM1000N: { name: "Boom 1000 Index", short: "Boom 1000", tickSeconds: 2, source: "bundled" },
@@ -266,14 +291,29 @@ function formatPoints(p: number): string {
  * from the symbol rather than from `duration` alone. Getting this wrong moves
  * every probability in the model: `√T` is inside `Φ(drift·√T / vol)`.
  */
+/** Seconds in one unit of Deriv's `duration_unit`. Tick spacing is symbol-specific. */
+const SECONDS_PER_UNIT: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
+
+/**
+ * Contract length in seconds.
+ *
+ * Deriv takes a quantity and a unit — ticks, seconds, minutes, hours or days —
+ * and all five have to be read, not just the two that used to be reachable from
+ * the form. A tick is 2 seconds on the R_* symbols and 1 second on the 1HZ* ones,
+ * so the tick branch has to come from the symbol rather than from `duration`
+ * alone. Getting any of this wrong moves every probability in the model: `√T`
+ * sits inside `Φ(drift·√T / vol)`.
+ */
 function horizonSecondsFor(
   options: { duration?: number; durationUnit?: string; symbol: string },
   measuredTickSeconds?: number,
 ): number {
   const duration = options.duration ?? 5;
   const unit = options.durationUnit ?? "t";
-  if (unit === "m") return duration * 60;
-  if (unit === "s") return duration;
+  if (unit === "t") return duration * tickSecondsFor(options.symbol, measuredTickSeconds);
+  const perUnit = SECONDS_PER_UNIT[unit];
+  if (perUnit !== undefined) return duration * perUnit;
+  // Unrecognised unit → ticks, the model's documented default.
   return duration * tickSecondsFor(options.symbol, measuredTickSeconds);
 }
 
@@ -530,11 +570,30 @@ export function analyzeTicks(ticks: Tick[], options: Omit<EngineOptions, "durati
   const volPerSecond = vol?.perSecond ?? null;
   const driftPerSecond = drift?.perSecond ?? null;
   const driftSignificance = drift?.significance ?? null;
+  const driftStandardError = drift?.standardErrorPerSecond ?? null;
 
   let pRise: number | null = null;
   let modelledProbability: number | null = null;
   if (vol && drift && vol.perSecond > 0 && horizonSeconds > 0) {
-    pRise = normalCdf((drift.perSecond * Math.sqrt(horizonSeconds)) / vol.perSecond);
+    // z = μ·√T / √(σ² + T·seμ²)
+    //
+    // The denominator carries two different uncertainties: ordinary price noise
+    // (σ² — the only term the model used to have) and the error in the drift
+    // estimate itself (T·seμ²). The second is what keeps a long contract honest.
+    // Without it z grows without bound, so a 30-day horizon would quote ~100%
+    // from a ten-minute tape and the gate would fire on every tick. With it,
+    // confidence saturates at the t-statistic: no contract can be more certain
+    // than the data that priced it supports.
+    //
+    // At the1–10 tick horizons the engine actually trades, T·seμ² is a few
+    // percent of σ², so this reduces to the original μ·√T/σ — the gate's
+    // behaviour on short Rise/Fall contracts is unchanged, and it can only
+    // ever lower confidence, never manufacture it.
+    const priceVariance = vol.perSecond * vol.perSecond;
+    const driftVariance = horizonSeconds * drift.standardErrorPerSecond * drift.standardErrorPerSecond;
+    pRise = normalCdf(
+      (drift.perSecond * Math.sqrt(horizonSeconds)) / Math.sqrt(priceVariance + driftVariance),
+    );
     const pFall = 1 - pRise;
     modelledProbability = Math.max(pRise, pFall);
   }
@@ -579,6 +638,9 @@ export function analyzeTicks(ticks: Tick[], options: Omit<EngineOptions, "durati
     modelClearance: modelClearance === null ? null : round(modelClearance, 6),
     driftPerSecond,
     driftSignificance: driftSignificance === null ? null : round(driftSignificance, 3),
+    // 12 dp: this feeds a recomputation, not a display, so rounding it to the
+    // precision the other fields use would break the pin that checks the model.
+    driftStandardError: driftStandardError === null ? null : round(driftStandardError, 12),
     volPerSecond,
     horizonSeconds,
     regime,
