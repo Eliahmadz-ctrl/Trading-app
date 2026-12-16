@@ -12,8 +12,10 @@ defects that looked correct and were not.
 
 ## 1. What this is
 
-A Next.js 16 (App Router) trading desk for Deriv's synthetic indices — Volatility
-10/25/50/75/100 and their 1-second variants. It is **not** a signal generator with
+A Next.js 16 (App Router) trading desk for Deriv's synthetic indices — every one
+Deriv offers, from Volatility and Range Break to Crash/Boom, Step and Jump. The
+instrument list is discovered at runtime from `active_symbols` and falls back to
+a bundled set when the gateway is unreachable. It is **not** a signal generator with
 a UI bolted on. It is a set of engines that hold real positions on Deriv's API, and
 the UI exists so a human can watch one run and stop it.
 

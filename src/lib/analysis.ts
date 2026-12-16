@@ -121,27 +121,126 @@ export type EngineOptions = {
   strategy?: string;
 };
 
-export const MARKETS: Record<string, { name: string; short: string; tickSeconds: number; base: number }> = {
-  R_10: { name: "Volatility 10 Index", short: "V10", tickSeconds: 2, base: 6400 },
-  R_25: { name: "Volatility 25 Index", short: "V25", tickSeconds: 2, base: 2700 },
-  R_50: { name: "Volatility 50 Index", short: "V50", tickSeconds: 2, base: 280 },
-  R_75: { name: "Volatility 75 Index", short: "V75", tickSeconds: 2, base: 95000 },
-  R_100: { name: "Volatility 100 Index", short: "V100", tickSeconds: 2, base: 1600 },
-  "1HZ10V": { name: "Volatility 10 (1s) Index", short: "V10(1s)", tickSeconds: 1, base: 9200 },
-  "1HZ25V": { name: "Volatility 25 (1s) Index", short: "V25(1s)", tickSeconds: 1, base: 4100 },
-  "1HZ50V": { name: "Volatility 50 (1s) Index", short: "V50(1s)", tickSeconds: 1, base: 340 },
-  "1HZ75V": { name: "Volatility 75 (1s) Index", short: "V75(1s)", tickSeconds: 1, base: 12000 },
-  "1HZ100V": { name: "Volatility 100 (1s) Index", short: "V100(1s)", tickSeconds: 1, base: 580 },
+/** Everything the desk needs to know about one tradable instrument. */
+export type MarketMeta = {
+  name: string;
+  short: string;
+  /**
+   * Seconds between ticks. Drives the model horizon (`√T` sits inside
+   * `Φ(drift·√T/vol)`), so it has to match the symbol being traded.
+   * Deriv's `active_symbols` does not report it — see `tickSecondsFor`.
+   */
+  tickSeconds: number;
+  /** Reference spot level. Display only; Deriv's live quote is authoritative. */
+  base?: number;
+  /** Deriv's `market` / `subgroup` once discovery has run, for grouping. */
+  market?: string;
+  subgroup?: string;
+  pipSize?: number;
+  /**
+   * `bundled` — shipped with the app, works with no network.
+   * `live`    — came from Deriv's `active_symbols` at runtime.
+   */
+  source?: "bundled" | "live";
 };
 
-export const SYMBOLS = Object.keys(MARKETS);
+/**
+ * Every synthetic index the desk can trade.
+ *
+ * This is the **bundled fallback**, not the authoritative list. It exists so
+ * the app still works offline, in tests, and before the first discovery call
+ * returns. At runtime `discoverSynthetics()` asks Deriv for `active_symbols`,
+ * filters it to the synthetic market and calls `setInstruments`, which
+ * replaces this wholesale — so anything Deriv adds and this block is missing
+ * still reaches the desk.
+ *
+ * Entries are deliberately limited to symbols that can be defended from
+ * Deriv's own documentation rather than recalled: a wrong symbol here would
+ * retry forever against a gateway that does not know it. Nothing outside this
+ * block hardcodes a symbol; `SYMBOLS` and every consumer read from here.
+ */
+export const MARKETS: Record<string, MarketMeta> = {
+  // Volatility indices — 2-second cadence.
+  R_10: { name: "Volatility 10 Index", short: "V10", tickSeconds: 2, base: 6400, source: "bundled" },
+  R_25: { name: "Volatility 25 Index", short: "V25", tickSeconds: 2, base: 2700, source: "bundled" },
+  R_50: { name: "Volatility 50 Index", short: "V50", tickSeconds: 2, base: 280, source: "bundled" },
+  R_75: { name: "Volatility 75 Index", short: "V75", tickSeconds: 2, base: 95000, source: "bundled" },
+  R_100: { name: "Volatility 100 Index", short: "V100", tickSeconds: 2, base: 1600, source: "bundled" },
+
+  // Volatility indices — 1-second cadence.
+  "1HZ10V": { name: "Volatility 10 (1s) Index", short: "V10(1s)", tickSeconds: 1, base: 9200, source: "bundled" },
+  "1HZ25V": { name: "Volatility 25 (1s) Index", short: "V25(1s)", tickSeconds: 1, base: 4100, source: "bundled" },
+  "1HZ50V": { name: "Volatility 50 (1s) Index", short: "V50(1s)", tickSeconds: 1, base: 340, source: "bundled" },
+  "1HZ75V": { name: "Volatility 75 (1s) Index", short: "V75(1s)", tickSeconds: 1, base: 12000, source: "bundled" },
+  "1HZ100V": { name: "Volatility 100 (1s) Index", short: "V100(1s)", tickSeconds: 1, base: 580, source: "bundled" },
+
+  // Range Break indices. These two are named in Deriv's own `proposal` schema
+  // alongside R_10…R_100 as symbols whose tick-trade price is constant, which
+  // is why they share the 2-second cadence rather than being guessed at.
+  RDBULL: { name: "Range Break Bull Index", short: "RB Bull", tickSeconds: 2, source: "bundled" },
+  RDBEAR: { name: "Range Break Bear Index", short: "RB Bear", tickSeconds: 2, source: "bundled" },
+
+  // Crash / Boom indices — 2-second cadence with a periodic spike.
+  CRASH300N: { name: "Crash 300 Index", short: "Crash 300", tickSeconds: 2, source: "bundled" },
+  CRASH500N: { name: "Crash 500 Index", short: "Crash 500", tickSeconds: 2, source: "bundled" },
+  CRASH1000N: { name: "Crash 1000 Index", short: "Crash 1000", tickSeconds: 2, source: "bundled" },
+  BOOM300N: { name: "Boom 300 Index", short: "Boom 300", tickSeconds: 2, source: "bundled" },
+  BOOM500N: { name: "Boom 500 Index", short: "Boom 500", tickSeconds: 2, source: "bundled" },
+  BOOM1000N: { name: "Boom 1000 Index", short: "Boom 1000", tickSeconds: 2, source: "bundled" },
+
+  // Step and Jump indices.
+  STEPSPD: { name: "Step Index", short: "Step", tickSeconds: 2, source: "bundled" },
+  JD10: { name: "Jump 10 Index", short: "Jump 10", tickSeconds: 2, source: "bundled" },
+  JD25: { name: "Jump 25 Index", short: "Jump 25", tickSeconds: 2, source: "bundled" },
+  JD50: { name: "Jump 50 Index", short: "Jump 50", tickSeconds: 2, source: "bundled" },
+  JD75: { name: "Jump 75 Index", short: "Jump 75", tickSeconds: 2, source: "bundled" },
+  JD100: { name: "Jump 100 Index", short: "Jump 100", tickSeconds: 2, source: "bundled" },
+};
+
+/**
+ * The live instrument list, in `MARKETS` order.
+ *
+ * Mutated **in place** by `setInstruments` rather than reassigned: every
+ * caller holds a reference and reads it with `SYMBOLS.includes(...)`, so
+ * rebinding the const would leave them validating against a stale snapshot.
+ */
+export const SYMBOLS: string[] = Object.keys(MARKETS);
+
+/**
+ * Swap in a discovered instrument set, keeping whatever the bundled entry
+ * already knew about a symbol it has in common.
+ *
+ * Live discovery cannot supply `tickSeconds` (Deriv does not report it), so
+ * the bundled cadence is carried across for known symbols and only genuinely
+ * new symbols fall back to the measured tape.
+ */
+export function setInstruments(next: Record<string, MarketMeta>): void {
+  const previous: Record<string, MarketMeta> = { ...MARKETS };
+  for (const key of Object.keys(MARKETS)) delete MARKETS[key];
+  for (const [symbol, meta] of Object.entries(next)) {
+    MARKETS[symbol] = { ...previous[symbol], ...meta };
+  }
+  SYMBOLS.length = 0;
+  SYMBOLS.push(...Object.keys(MARKETS));
+}
 
 export function displayNameFor(symbol: string): string {
   return MARKETS[symbol]?.name ?? symbol;
 }
 
-export function tickSecondsFor(symbol: string): number {
-  return MARKETS[symbol]?.tickSeconds ?? 2;
+/**
+ * Seconds between ticks for `symbol`.
+ *
+ * Bundled entries ship with a documented cadence and are trusted outright, so
+ * behaviour on the original ten symbols is unchanged. A symbol Deriv added at
+ * runtime has none — `active_symbols` does not report tick spacing — so when
+ * the tape has already been measured, that spacing wins over a default.
+ */
+export function tickSecondsFor(symbol: string, measuredTickSeconds?: number): number {
+  const meta = MARKETS[symbol];
+  if (meta?.source === "bundled" && meta.tickSeconds > 0) return meta.tickSeconds;
+  if (measuredTickSeconds && measuredTickSeconds > 0) return measuredTickSeconds;
+  return meta?.tickSeconds ?? 2;
 }
 
 function round(value: number, decimals = 2): number {
@@ -167,12 +266,15 @@ function formatPoints(p: number): string {
  * from the symbol rather than from `duration` alone. Getting this wrong moves
  * every probability in the model: `√T` is inside `Φ(drift·√T / vol)`.
  */
-function horizonSecondsFor(options: { duration?: number; durationUnit?: string; symbol: string }): number {
+function horizonSecondsFor(
+  options: { duration?: number; durationUnit?: string; symbol: string },
+  measuredTickSeconds?: number,
+): number {
   const duration = options.duration ?? 5;
   const unit = options.durationUnit ?? "t";
   if (unit === "m") return duration * 60;
   if (unit === "s") return duration;
-  return duration * tickSecondsFor(options.symbol);
+  return duration * tickSecondsFor(options.symbol, measuredTickSeconds);
 }
 
 /**
@@ -420,8 +522,10 @@ export function analyzeTicks(ticks: Tick[], options: Omit<EngineOptions, "durati
   const payoutRate = options.payoutRate;
   const breakEvenProbability = 1 / (1 + payoutRate);
   const breakEvenWinRate = round(breakEvenProbability * 100, 2);
-  const horizonSeconds = horizonSecondsFor(options);
   const vol = estimateVolatility(clean);
+  // Measured before the horizon so a runtime-discovered symbol can use its own
+  // tape spacing; bundled symbols ignore it and keep their documented cadence.
+  const horizonSeconds = horizonSecondsFor(options, vol?.tickSeconds);
   const drift = vol ? estimateDrift(vol) : null;
   const volPerSecond = vol?.perSecond ?? null;
   const driftPerSecond = drift?.perSecond ?? null;

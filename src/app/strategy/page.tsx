@@ -328,7 +328,7 @@ export default function StrategyPage() {
             ["Why does it often show NO TRADE?", "Because most tick windows cannot be modelled into a win probability that clears break-even plus your margin. On a driftless walk that probability is 50% against a 51.28% break-even, so refusing is the correct answer. Forced trades are how accounts bleed to spread-equivalent payout gaps."],
             ["Does the bot keep trading if I close the tab?", "The server-side runner continues while this deployment stays alive. It stops when the process restarts, the account is switched, or a rail trips — restart from the terminal."],
             ["Should I use martingale?", "Prefer no. At 1.95× payout a losing streak is normal; doubling stakes converts a drawdown into a wipe-out. If used, cap steps and max stake."],
-            ["Which markets work best?", "The volatility indices (V10–V100 and their 1-second variants) are the documented set here. Range Break and Jump indices behave differently and are not tuned for this engine."],
+            ["Which markets work best?", "Every synthetic index Deriv lists is in scope — Volatility, Range Break, Crash/Boom, Step and Jump — discovered at runtime rather than hard-coded, so an instrument added on Deriv's side reaches the desk without a release. Nothing is tuned per symbol: volatility and drift are measured from each instrument's own tape, so a symbol becomes tradeable once it has enough ticks to model."],
           ].map(([question, answer]) => (
             <div key={question} className="card p-4">
               <p className="text-[12.5px] font-semibold text-white">{question}</p>

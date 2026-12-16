@@ -31,6 +31,7 @@
 /** Deriv's documented contract_type codes. */
 export type ContractCode =
   | "CALL" | "PUT" | "CALLE" | "PUTE"
+  | "HIGHER" | "LOWER"
   | "DIGITEVEN" | "DIGITODD" | "DIGITMATCH" | "DIGITDIFF" | "DIGITOVER" | "DIGITUNDER"
   | "TICKHIGH" | "TICKLOW"
   | "ONETOUCH" | "NOTOUCH"
@@ -43,6 +44,7 @@ export type ContractCode =
   | "LBHIGH" | "LBLOW" | "LBHIGHLOW"
   | "ACCU"
   | "MULTUP" | "MULTDOWN"
+  | "TURBOSLONG" | "TURBOSSHORT"
   | "VANILLALONGCALL" | "VANILLALONGPUT";
 
 /**
@@ -72,6 +74,7 @@ export type ContractFamily =
   | "Lookbacks"
   | "Accumulators"
   | "Multipliers"
+  | "Turbos"
   | "Vanillas";
 
 export type ContractSpec = {
@@ -109,6 +112,16 @@ export const CONTRACTS: ContractSpec[] = [
     code: "PUTE", name: "Fall (allow equals)", family: "Up/Down", kind: "symmetric",
     rule: "Win if the exit spot is lower than or equal to the entry spot.",
     assessment: "Same as Rise-with-equals: the tie is yours, the payout is smaller, expectancy is unchanged.",
+  },
+  {
+    code: "HIGHER", name: "Higher", family: "Up/Down", kind: "symmetric",
+    rule: "Win if the exit spot finishes strictly above the barrier you set.",
+    assessment: "Rise/Fall measured against your own level instead of the entry spot. The barrier's distance from spot sets both the odds and the payout together, so moving it closer does not buy edge — it buys a different, correctly priced bet.",
+  },
+  {
+    code: "LOWER", name: "Lower", family: "Up/Down", kind: "symmetric",
+    rule: "Win if the exit spot finishes strictly below the barrier you set.",
+    assessment: "Mirror of Higher. Same lesson: the barrier chooses the probability and Deriv prices against it.",
   },
 
   // ---- Digits -----------------------------------------------------------
@@ -296,6 +309,18 @@ export const CONTRACTS: ContractSpec[] = [
     rule: "Payout per point times the amount by which the strike exceeds the final price.",
     assessment: "Mirror of the vanilla call. Same distance-based structure.",
   },
+
+  // ---- Turbos -----------------------------------------------------------
+  {
+    code: "TURBOSLONG", name: "Turbo Long", family: "Turbos", kind: "variable",
+    rule: "Wins if price stays above a strike barrier that also stops you out; profit scales per point above it.",
+    assessment: "Limited-risk directional bet with a live barrier. The strike is a stop as much as a reference, so the path between entry and expiry matters — a correct view can still be stopped out on the way.",
+  },
+  {
+    code: "TURBOSSHORT", name: "Turbo Short", family: "Turbos", kind: "variable",
+    rule: "Wins if price stays below a strike barrier that also stops you out; profit scales per point below it.",
+    assessment: "Mirror of Turbo Long. Same barrier-as-stop structure, same path dependence.",
+  },
 ];
 
 export const CONTRACTS_BY_CODE = new Map(CONTRACTS.map((spec) => [spec.code, spec]));
@@ -370,9 +395,16 @@ export function trueProbability(
       return 0.5 ** ticks;
     }
 
+    case "HIGHER":
+    case "LOWER":
+      // A single comparison, but against a barrier the caller chose rather than
+      // the entry spot, so the probability is not 50% unless the barrier sits
+      // on spot. Without the spot next to the barrier there is no honest number.
+      return null;
+
     default:
-      // Touch, range, reset, spread, lookback, accumulator, multiplier, vanilla:
-      // each requires a model of the whole path.
+      // Touch, range, reset, spread, lookback, accumulator, multiplier, vanilla,
+      // turbos: each requires a model of the whole path.
       return null;
   }
 }

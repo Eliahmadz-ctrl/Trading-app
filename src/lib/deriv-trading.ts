@@ -3,6 +3,7 @@ import { requestDerivOtp } from "@/lib/deriv-v1";
 import { DerivError } from "@/lib/deriv-auth";
 export { DerivError };
 import { DerivSocket, derivEndpoints, withPublicSocket } from "@/lib/deriv-socket";
+import { buildProposal } from "@/lib/deriv-proposal";
 import { anchorBarrier, symbolDecimals } from "@/lib/touch";
 
 export { DerivSocket, derivEndpoints, withPublicSocket };
@@ -218,23 +219,31 @@ export async function placeDerivTrade(input: {
    */
   barrierAnchor?: BarrierAnchor | null;
   stake: number;
-  duration: number;
-  durationUnit: string;
+  /**
+   * Contract length. Never sent for open-ended contracts (multipliers and
+   * accumulators): Deriv's schema has no `duration` for them at all.
+   */
+  duration?: number;
+  /** How `duration` is read. Defaults to `t` (ticks), as the model assumes. */
+  durationUnit?: string;
   currency?: string;
+  /** Second barrier, for the In/Out contracts that bracket spot. */
+  barrier2?: number | string | null;
+  /** Leverage multiplier — multipliers, vanilla options, turbos, accumulators. */
+  multiplier?: number;
+  /** Accumulator growth rate, as a percentage per tick. */
+  growthRate?: number;
+  /** Which tick a `TICKHIGH` / `TICKLOW` bet names. */
+  selectedTick?: number;
+  /** Early-close option for multipliers, e.g. `15m`. */
+  cancellation?: string;
+  /** Automatic close levels; multipliers and accumulators only. */
+  limitOrder?: { stopLoss?: number; takeProfit?: number };
+  /** Price per point, for turbos and vanilla options. */
+  payoutPerPoint?: number;
 }): Promise<DerivTradeResult> {
   const socket = await tradingSocket(input.token, input.accountId, input.appId);
   try {
-    const proposalPayload: AnyMessage = {
-      proposal: 1,
-      amount: Number(input.stake.toFixed(2)),
-      basis: "stake",
-      contract_type: input.contractType ?? toDerivContractType(input.side),
-      currency: input.currency ?? "USD",
-      duration: input.duration,
-      duration_unit: input.durationUnit,
-      // v1 renamed `symbol` → `underlying_symbol`.
-      underlying_symbol: input.symbol,
-    };
     // Anchor the barrier to live spot when asked, so a slow handshake cannot turn
     // a measured distance into a level sitting on the price.
     let resolvedBarrier: number | null = null;
@@ -251,9 +260,28 @@ export async function placeDerivTrade(input: {
       }
     }
     const barrierToSend = resolvedBarrier ?? input.barrier;
-    if (barrierToSend !== undefined && barrierToSend !== null && barrierToSend !== "") {
-      proposalPayload.barrier = String(barrierToSend);
-    }
+
+    // Assembled by the schema-mirroring builder rather than by hand. Deriv's
+    // proposal request declares `additionalProperties: false` and demands
+    // different fields per contract type, so the shape has to come from one
+    // place — and a barrier that is missing should fail here, before a socket
+    // is opened, instead of coming back as a gateway rejection afterwards.
+    const proposalPayload = buildProposal({
+      contractType: input.contractType ?? toDerivContractType(input.side),
+      underlyingSymbol: input.symbol,
+      currency: input.currency ?? "USD",
+      amount: input.stake,
+      barrier: barrierToSend,
+      barrier2: input.barrier2 ?? null,
+      duration: input.duration,
+      durationUnit: input.durationUnit,
+      multiplier: input.multiplier,
+      growthRate: input.growthRate,
+      selectedTick: input.selectedTick,
+      cancellation: input.cancellation,
+      limitOrder: input.limitOrder,
+      payoutPerPoint: input.payoutPerPoint,
+    });
     const proposalResponse = await socket.request(proposalPayload);
     const proposal = (proposalResponse.proposal as AnyMessage) ?? {};
     const proposalId = asString(proposal.id);

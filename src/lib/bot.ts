@@ -7,9 +7,11 @@ import {
   analyzeTicks,
   displayNameFor,
   settleRiseFall,
+  SYMBOLS,
   type Analysis,
   type Tick,
 } from "@/lib/analysis";
+import { discoverSynthetics } from "@/lib/symbols";
 import { decryptToken, encryptToken, maskToken } from "@/lib/crypto";
 import { feedHub, type FeedHealth } from "@/lib/feed-hub";
 import {
@@ -823,15 +825,35 @@ export async function resetSession() {
 /** Markets the hub must always keep streaming, regardless of who is watching. */
 const PINNED_SYMBOLS = ["R_100"];
 
+/** In-flight discovery, so a burst of requests does not open parallel round trips. */
+let discovery: Promise<unknown> | null = null;
+
 /**
- * Keeps a live Deriv stream open for the engine's market from process start
- * until shutdown, and advances a cycle as soon as a fresh tick lands — the
- * socket pushes, so the engine reacts in ~1 tick instead of waiting out its
- * poll interval.
+ * Keeps a live Deriv stream open for the whole instrument catalogue from
+ * process start until shutdown, and advances a cycle as soon as a fresh tick
+ * lands — the socket pushes, so the engine reacts in ~1 tick instead of
+ * waiting out its poll interval.
+ *
+ * Every instrument is pinned, which is what makes the hub stream them all:
+ * `evictIdle` only drops sockets that are unpinned *and* unreferenced, so the
+ * cap on idle symbols never applies to the catalogue. `SYMBOLS` is re-read on
+ * each call because discovery can widen it at runtime.
  */
 export function ensureFeed() {
   const hub = feedHub();
-  for (const symbol of PINNED_SYMBOLS) hub.ensure(symbol, { pinned: true });
+  for (const symbol of SYMBOLS) hub.ensure(symbol, { pinned: true });
+
+  if (!discovery) {
+    discovery = discoverSynthetics()
+      .then(() => {
+        // Pin anything Deriv added that the bundled list did not know about.
+        for (const symbol of SYMBOLS) hub.ensure(symbol, { pinned: true });
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        discovery = null;
+      });
+  }
 
   const globals = globalThis as typeof globalThis & { __pulsebotFeedWired?: boolean };
   if (globals.__pulsebotFeedWired) return;

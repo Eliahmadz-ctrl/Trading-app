@@ -47,7 +47,7 @@ top meets the constraints before the code, which is the order the documents ask 
 | `scripts/` (23 files) | 17 verify suites, embedded-Postgres bootstrap, three Deriv mocks, standalone staging, this bundler |
 | `package.json` + `package-lock.json` | Build definition, exact dependency tree (`npm ci` reproduces it) |
 
-115 files, roughly 1.5 MB of source. No `node_modules`, no `.next`, no database, no
+120 files, roughly 1.5 MB of source. No `node_modules`, no `.next`, no database, no
 `.env`, no secrets — none of those are tracked, and the bundler reads `git ls-files`
 rather than walking the disk, so headless build output cannot leak in.
 
@@ -74,14 +74,14 @@ markers, with no git and no zip involved, then built and run:
 
 | Check | Result |
 |---|---|
-| Round-trip of all files against `git ls-files` | **115 / 115 byte-identical**, no extras |
-| Reconstruction from the text file alone | 115 files, paths and contents intact |
+| Round-trip of all files against `git ls-files` | **120 / 120 byte-identical**, no extras |
+| Reconstruction from the text file alone | 120 files, paths and contents intact |
 | `npm ci` from the reconstructed lockfile | clean, Next 16.4.6 |
 | `npx tsc --noEmit` | clean |
 | `npm run build` | compiled, 17 chunks staged |
 | Standalone server, **empty** database | `/`, `/dashboard`, `/strategies/touch`, `/api/health` all 200; schema self-created, **13 tables** |
 | `/api/health` `dbKind` | `postgres` when `DATABASE_URL` points at a real cluster, `pglite` in-memory fallback otherwise — no database needed to boot |
-| Instrument picker (newest feature) | `/strategies/touch` renders `Instrument` with R_10/25/50/75/100 |
+| Instrument picker (newest feature) | `/strategies/touch` renders `Instrument` from the live catalogue — 24 bundled synthetics, widened to whatever Deriv's `active_symbols` returns |
 
 `node scripts/dev-db.mjs` was the one step not run here, because this machine
 already had PostgreSQL holding port 5432. That is an environmental collision, not a
