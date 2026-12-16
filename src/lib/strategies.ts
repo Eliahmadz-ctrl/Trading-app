@@ -49,7 +49,9 @@ export const STRATEGIES: Strategy[] = [
     href: "/dashboard",
     status: "live",
     evidence:
-      "On synthetic indices each tick is an independent CSPRNG draw, so the true probability is 50% and a sub-even payout makes expectancy negative. The ledger measures this rather than assuming it.",
+      "Every decision is priced from measured volatility and drift: the probability that the exit tick lands on the "
+      + "winning side is compared against the break-even the payout implies, and the trade is refused unless it "
+      + "clears that by a margin. The confluence score shown on the dashboard is a diagnostic and opens nothing.",
   },
   {
     id: "touch",

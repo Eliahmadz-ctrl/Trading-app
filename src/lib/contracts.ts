@@ -323,9 +323,16 @@ export function trueProbability(
     case "DIGITODD":
     case "EXPIRYRANGE":
     case "EXPIRYMISS":
-      // Symmetric comparisons. EXPIRYRANGE/EXPIRYMISS are only 50% at the
-      // boundaries being placed symmetrically; the caller must supply the
-      // barrier geometry, so this is an explicit approximation.
+      // Symmetric comparisons, quoted as the DRIFTLESS BASELINE. That is the
+      // honest closed-form answer for a contract whose payoff is a single
+      // comparison, and it is what this catalogue needs: it compares Deriv's
+      // own payout against a number Deriv did not supply. It is deliberately
+      // not the Rise/Fall engine's number — `src/lib/analysis.ts` estimates
+      // drift from the tape and will quote something other than 50% when the
+      // tape carries one, then refuses to trade if that does not clear the
+      // break-even. EXPIRYRANGE/EXPIRYMISS are only 50% at the boundaries
+      // being placed symmetrically; the caller must supply the barrier
+      // geometry, so this is an explicit approximation.
       return 0.5;
 
     case "CALLE":

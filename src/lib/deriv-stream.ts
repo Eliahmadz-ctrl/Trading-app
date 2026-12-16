@@ -105,7 +105,7 @@ class SymbolStream {
   private analysis: Analysis | null = null;
   private analysisAt = 0;
   private snapshotCache: StreamSnapshot;
-  private options = { minConfidence: 68, duration: 5, payoutRate: 0.95 };
+  private options = { minClearance: 0.03, duration: 5, payoutRate: 0.95 };
   /* --- relay plumbing: same-origin SSE in, batched POST out --- */
   private events: EventSource | null = null;
   private transport: "direct" | "relay" | null = null;
@@ -121,9 +121,9 @@ class SymbolStream {
     this.serverCache = emptySnapshot(symbol);
   }
 
-  setOptions(options: { minConfidence: number; duration: number; payoutRate: number }) {
+  setOptions(options: { minClearance: number; duration: number; payoutRate: number }) {
     const changed =
-      options.minConfidence !== this.options.minConfidence ||
+      options.minClearance !== this.options.minClearance ||
       options.duration !== this.options.duration ||
       options.payoutRate !== this.options.payoutRate;
     this.options = options;
@@ -154,7 +154,7 @@ class SymbolStream {
       try {
         this.analysis = analyzeTicks(this.ticks, {
           symbol: this.symbol,
-          minConfidence: this.options.minConfidence,
+          minClearance: this.options.minClearance,
           duration: this.options.duration,
           payoutRate: this.options.payoutRate,
         });
@@ -491,14 +491,14 @@ function streamFor(symbol: string): SymbolStream {
  */
 export function useLiveSymbol(
   symbol: string,
-  options: { minConfidence: number; duration: number; payoutRate: number },
+  options: { minClearance: number; duration: number; payoutRate: number },
 ): StreamSnapshot {
   const stream = useMemo(() => streamFor(symbol), [symbol]);
-  const { minConfidence, duration, payoutRate } = options;
+  const { minClearance, duration, payoutRate } = options;
 
   useEffect(() => {
-    stream.setOptions({ minConfidence, duration, payoutRate });
-  }, [stream, minConfidence, duration, payoutRate]);
+    stream.setOptions({ minClearance, duration, payoutRate });
+  }, [stream, minClearance, duration, payoutRate]);
 
   const snapshot = useSyncExternalStore(
     stream.subscribe,

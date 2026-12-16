@@ -13,7 +13,7 @@ export async function GET(request: Request) {
     const requested = url.searchParams.get("symbol") ?? "R_100";
     const symbol = SYMBOLS.includes(requested) ? requested : "R_100";
     const count = Math.min(400, Math.max(80, Number(url.searchParams.get("count") ?? 220)));
-    const minConfidence = Math.min(95, Math.max(40, Number(url.searchParams.get("minConfidence") ?? 68)));
+    const minClearance = Math.min(0.25, Math.max(0, Number(url.searchParams.get("minClearance") ?? 0.03)));
     const duration = Math.min(10, Math.max(1, Number(url.searchParams.get("duration") ?? 5)));
     const payoutRate = 0.95;
 
@@ -26,7 +26,7 @@ export async function GET(request: Request) {
       const ticks = market.ticks.slice(-count);
       const analysis = analyzeTicks(ticks, {
         symbol,
-        minConfidence,
+        minClearance,
         duration,
         payoutRate,
       });

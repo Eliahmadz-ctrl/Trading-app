@@ -1,12 +1,38 @@
 /**
- * Multi-factor confluence engine for Deriv Rise/Fall contracts.
+ * Decision engine for Deriv Rise/Fall contracts.
  *
- * Rise/Fall pays roughly 1.95x on a win (≈95% profit), so the break-even win
- * rate is ~51.3%. The engine therefore does NOT try to predict a random tick;
- * it filters for conditions where trend, momentum, positioning and volatility
- * agree, and it abstains (NO_TRADE) when they do not. Confidence is a
- * confluence score, never a probability of profit.
+ * The TRADE DECISION uses the same machinery as the Touch desk
+ * (`src/lib/touch.ts`), because that is the only machinery in this codebase
+ * that has been checked against a break-even:
+ *
+ *   1. `estimateVolatility` — how far price actually moves, per second.
+ *   2. `estimateDrift`      — which way it is being carried, shrunk toward zero
+ *                             in proportion to how far the estimate stands out
+ *                             from its own noise.
+ *   3. `normalCdf`          — the probability that the exit tick lands on the
+ *                             winning side of the entry tick.
+ *   4. break-even = 1 / (1 + payoutRate), and a refusal unless the modelled
+ *      probability clears it by `minClearance`.
+ *
+ * A Rise/Fall contract settles on the TERMINAL value — exit spot against entry
+ * spot — so the probability is `Φ(drift·√T / vol)`, not a first-passage
+ * formula. Touch needs first-passage because a barrier can be touched and then
+ * abandoned; Rise/Fall does not care what the path did, only where it ended.
+ * The shape of the decision (measure, model, compare to break-even, refuse)
+ * is identical; only the payoff being modelled differs.
+ *
+ * The confluence score, its six filters, the regime and the indicator block are
+ * all still computed and still displayed — as DIAGNOSTICS. They no longer open
+ * a trade. A confluence score is not a win probability, and gating on one is
+ * how a desk ends up trading a number that was never compared to anything.
+ *
+ * Every number this module produces is a model output, not a measurement of
+ * edge. On a driftless walk `Φ(0) = 50%`, which is below the ~51.3% break-even
+ * of a 95% payout, so the honest model REFUSES to trade most of the time. That
+ * is the correct answer, not a bug to be tuned away.
  */
+
+import { estimateDrift, estimateVolatility, normalCdf } from "./touch";
 
 export type Tick = { epoch: number; quote: number };
 export type Side = "RISE" | "FALL" | "NO_TRADE";
@@ -28,10 +54,29 @@ export type Analysis = {
   updatedAt: number;
   tickEpoch: number;
   side: Side;
+  /**
+   * The side the TRADE MODEL prefers. When `actionable` is true this is always
+   * the model's side, never the confluence bias — confluence may only ever
+   * influence this value when there is no model to speak of, and in that case
+   * `actionable` is false.
+   */
   actionSide: "RISE" | "FALL";
+  /** Confluence score, 12–97. DIAGNOSTIC: rendered, never a gate. */
   confidence: number;
   biasScore: number;
   actionable: boolean;
+  /** Modelled P(actionSide wins), as a probability 0–1. Null when unmodellable. */
+  modelledProbability: number | null;
+  /** `modelledProbability` − 1/(1+payoutRate), in probability points 0–1. */
+  modelClearance: number | null;
+  /** Per-second log drift the model used, after significance shrinkage. */
+  driftPerSecond: number | null;
+  /** t-statistic of the raw drift estimate. |t| < ~2 means the drift is noise. */
+  driftSignificance: number | null;
+  /** Per-second log volatility the model used. */
+  volPerSecond: number | null;
+  /** Contract length in seconds — the horizon the probability was computed over. */
+  horizonSeconds: number;
   regime: "trending" | "ranging" | "volatile";
   checks: IndicatorCheck[];
   indicators: {
@@ -62,8 +107,16 @@ export type Analysis = {
 
 export type EngineOptions = {
   symbol: string;
-  minConfidence: number;
+  /**
+   * Minimum modelled clearance over the quoted break-even, as a probability
+   * (0.03 = three points). This is the gate — the same rail the Touch desk
+   * runs. It replaced the old confidence threshold, which compared a confluence
+   * score to a number that was never measured against the payout.
+   */
+  minClearance: number;
   duration: number;
+  /** How `duration` is read: `t` ticks (default), `s` seconds, `m` minutes. */
+  durationUnit?: string;
   payoutRate: number;
   strategy?: string;
 };
@@ -94,6 +147,63 @@ export function tickSecondsFor(symbol: string): number {
 function round(value: number, decimals = 2): number {
   const factor = 10 ** decimals;
   return Math.round(value * factor) / factor;
+}
+
+/** A probability as a percentage: `0.5428` → `"54.28%"`. */
+function formatProbability(p: number): string {
+  return `${(p * 100).toFixed(2)}%`;
+}
+
+/** Clearance in percentage points, always signed: `0.0305` → `"+3.05 pts"`. */
+function formatPoints(p: number): string {
+  return `${p >= 0 ? "+" : ""}${(p * 100).toFixed(2)} pts`;
+}
+
+/**
+ * Contract length in seconds.
+ *
+ * Rise/Fall settles after `duration` ticks by default, and a tick is 2 seconds
+ * on the R_* symbols but 1 second on the 1HZ* ones, so the horizon has to come
+ * from the symbol rather than from `duration` alone. Getting this wrong moves
+ * every probability in the model: `√T` is inside `Φ(drift·√T / vol)`.
+ */
+function horizonSecondsFor(options: { duration?: number; durationUnit?: string; symbol: string }): number {
+  const duration = options.duration ?? 5;
+  const unit = options.durationUnit ?? "t";
+  if (unit === "m") return duration * 60;
+  if (unit === "s") return duration;
+  return duration * tickSecondsFor(options.symbol);
+}
+
+/**
+ * Why the engine declined.
+ *
+ * The gate is a single comparison — modelled probability against the break-even
+ * the payout implies — so the refusal has to name both numbers and the margin
+ * that fell short. A refusal that blames a filter instead sends the operator to
+ * tune a setting that is not in the path; this one used to read "confidence 91%
+ * below the 68% gate" while the real cause was a neutral-zone hold.
+ */
+function abstainReason(input: {
+  volMeasured: boolean;
+  volPerSecond: number | null;
+  horizonSeconds: number;
+  modelledProbability: number | null;
+  modelClearance: number | null;
+  breakEvenProbability: number;
+  minClearance: number;
+}): string {
+  if (!input.volMeasured) return "fewer than 31 ticks, so volatility and drift cannot be measured";
+  if (!(input.horizonSeconds > 0)) return "the configured duration is not a usable contract horizon";
+  if (input.volPerSecond === null || !(input.volPerSecond > 0)) {
+    return "the tape measured no volatility, so there is no distribution to model";
+  }
+  if (input.modelledProbability === null || input.modelClearance === null) {
+    return "the probability model produced no answer for this tape";
+  }
+  return `modelled ${formatProbability(input.modelledProbability)} against a ${formatProbability(
+    input.breakEvenProbability,
+  )} break-even is ${formatPoints(input.modelClearance)}, short of the ${formatPoints(input.minClearance)} gate`;
 }
 
 export function ema(values: number[], period: number): number {
@@ -272,38 +382,19 @@ export function analyzeTicks(ticks: Tick[], options: Omit<EngineOptions, "durati
   const directionalWeight = checks.reduce((acc, check) => acc + (check.key === "volatility" ? 0 : check.weight), 0);
   const rawBias = checks.reduce((acc, check) => acc + check.bias * check.weight, 0) / directionalWeight;
   const biasScore = Math.max(-1, Math.min(1, rawBias));
-  const actionSide: "RISE" | "FALL" = biasScore >= 0 ? "RISE" : "FALL";
 
   const agreement = checks.filter(
     (check) => check.passed && check.key !== "volatility" && Math.sign(check.bias) === Math.sign(biasScore),
   ).length;
-/**
- * Why the engine declined. There are five separate gates and only one of them is
- * a confidence threshold, so naming the wrong one (as this used to) sends people
- * tuning the wrong setting — it read "confidence 91% below the 68% gate".
- */
-function abstainReason(input: {
-  confidence: number;
-  minConfidence: number;
-  volatilityOk: boolean;
-  neutralZone: boolean;
-  agreement: number;
-}): string {
-  if (!input.volatilityOk) return "volatility regime is compressed or spiking, which the engine skips";
-  if (input.neutralZone) return "no clear direction — bias is inside the neutral band";
-  if (input.agreement < 3) return `only ${input.agreement} of the filters agree, which is short of the 3 required`;
-  if (input.confidence < input.minConfidence) {
-    return `confidence ${input.confidence}% is below the ${input.minConfidence}% gate`;
-  }
-  return "not every required filter passed";
-}
-
   const conflicts = checks.filter(
     (check) => check.passed && check.key !== "volatility" && check.bias !== 0 && Math.sign(check.bias) !== Math.sign(biasScore),
   ).length;
   const volatilityOk = checks.find((c) => c.key === "volatility")?.passed ?? false;
   const neutralZone = Math.abs(biasScore) < 0.18;
 
+  // Confluence score — DIAGNOSTIC ONLY (see the module header). It is rendered,
+  // charted and stored on signals, and nothing below this line reads it: the
+  // six filters and the gauge cannot open a trade.
   let confidence = Math.round(
     46 + Math.abs(biasScore) * 46 + agreement * 3.2 - conflicts * 7 + (volatilityOk ? 5 : -8),
   );
@@ -311,21 +402,62 @@ function abstainReason(input: {
   if (!volatilityOk) confidence = Math.min(confidence, 61);
   confidence = Math.max(12, Math.min(97, confidence));
 
-  const actionable = confidence >= options.minConfidence && volatilityOk && !neutralZone && agreement >= 3;
+  /* ---- The trade model: the same four steps the Touch desk runs ----
+   *  1. measure how far price actually moves      → `estimateVolatility`
+   *  2. measure which way it is carried, shrunk toward nothing when the
+   *     estimate sits inside its own noise        → `estimateDrift`
+   *  3. turn both into a win probability           → `normalCdf`
+   *  4. refuse unless it clears the break-even the payout implies, by a margin
+   *
+   * A Rise/Fall contract settles on the TERMINAL quote, so the probability is
+   * Φ(drift·√T / vol): the log-price move over T seconds is normal with mean
+   * drift·T and standard deviation vol·√T, and the contract wins when that draw
+   * lands above zero. Touch needs a first-passage formula instead because a
+   * barrier can be touched and then abandoned — a different payoff, the same
+   * decision shape. Pricing Rise/Fall with the barrier formula would quote a
+   * contract that is not the one being traded.
+   */
   const payoutRate = options.payoutRate;
-  const breakEvenWinRate = round(100 / (1 + payoutRate), 2);
+  const breakEvenProbability = 1 / (1 + payoutRate);
+  const breakEvenWinRate = round(breakEvenProbability * 100, 2);
+  const horizonSeconds = horizonSecondsFor(options);
+  const vol = estimateVolatility(clean);
+  const drift = vol ? estimateDrift(vol) : null;
+  const volPerSecond = vol?.perSecond ?? null;
+  const driftPerSecond = drift?.perSecond ?? null;
+  const driftSignificance = drift?.significance ?? null;
 
+  let pRise: number | null = null;
+  let modelledProbability: number | null = null;
+  if (vol && drift && vol.perSecond > 0 && horizonSeconds > 0) {
+    pRise = normalCdf((drift.perSecond * Math.sqrt(horizonSeconds)) / vol.perSecond);
+    const pFall = 1 - pRise;
+    modelledProbability = Math.max(pRise, pFall);
+  }
+  const modelClearance = modelledProbability === null ? null : modelledProbability - breakEvenProbability;
+
+  // The side comes from the model. Where there is no model there is no trade
+  // either, so the confluence bias is only a display fallback for a verdict the
+  // UI will render as NO TRADE regardless.
+  const actionSide: "RISE" | "FALL" =
+    pRise === null ? (biasScore >= 0 ? "RISE" : "FALL") : pRise >= 0.5 ? "RISE" : "FALL";
+
+  const actionable = modelClearance !== null && modelClearance >= options.minClearance;
   const side: Side = actionable ? actionSide : "NO_TRADE";
   const summary = actionable
-    ? `${actionSide === "RISE" ? "Rise" : "Fall"} confluence on ${displayNameFor(options.symbol)} — ${
-        checks.filter((c) => c.passed).length
-      }/${checks.length} filters passed, bias ${round(biasScore * 100, 0)}%.`
+    ? `${actionSide === "RISE" ? "Rise" : "Fall"} on ${displayNameFor(options.symbol)} — modelled ${formatProbability(
+        modelledProbability!,
+      )} against a ${formatProbability(breakEvenProbability)} break-even, clearance ${formatPoints(
+        modelClearance!,
+      )}.`
     : `No qualified ${displayNameFor(options.symbol)} entry — ${abstainReason({
-        confidence,
-        minConfidence: options.minConfidence,
-        volatilityOk,
-        neutralZone,
-        agreement,
+        volMeasured: vol !== null,
+        volPerSecond,
+        horizonSeconds,
+        modelledProbability,
+        modelClearance,
+        breakEvenProbability,
+        minClearance: options.minClearance,
       })}.`;
 
   return {
@@ -339,6 +471,12 @@ function abstainReason(input: {
     confidence,
     biasScore: round(biasScore, 3),
     actionable,
+    modelledProbability: modelledProbability === null ? null : round(modelledProbability, 6),
+    modelClearance: modelClearance === null ? null : round(modelClearance, 6),
+    driftPerSecond,
+    driftSignificance: driftSignificance === null ? null : round(driftSignificance, 3),
+    volPerSecond,
+    horizonSeconds,
     regime,
     checks,
     indicators: {

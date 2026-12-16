@@ -143,7 +143,8 @@ export type BacktestResult = {
   expectancy: number;
   source: string;
   duration: number;
-  minConfidence: number;
+  /** Minimum modelled clearance over break-even the replay used, as a probability. */
+  minClearance: number;
 };
 
 /** OAuth 2.0 authorisation state, safe to expose to the browser. */

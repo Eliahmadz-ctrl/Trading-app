@@ -332,10 +332,17 @@ above it.
 `N passed, M failed`. Current tallies, all zero failures:
 
 ```
-touch-bot 106 · touch-engine 80 · compound-engine 108 · compound-ladder 93
-touch-preflight 23 · touch-cycle 22 · strategies 35 · contracts 39
-deriv-transport 30 · deriv-socket 11 · proposals 13 · bot-shape 18
+touch-bot 108 · touch-engine 80 · compound-engine 108 · compound-ladder 93
+rise-fall 62 · touch-preflight 23 · touch-cycle 22 · strategies 35 · contracts 39
+touch 26 · deriv-transport 30 · deriv-socket 11 · proposals 13 · bot-shape 18
 ```
+
+Three more (`legacy-trade`, `trading-path`, `accounts`) need outbound reach to
+`api.derivws.com` or the local mock on `:4011`, so they are environment-gated
+rather than green-by-default. `verify-rise-fall` is the one that pins the
+Rise/Fall gate: it asserts that a confluence score clearing the old threshold
+still does **not** open a trade, which no behavioural test would have caught
+while the confluence gate was still wired in.
 
 They are worth rebuilding: several caught real regressions, and the number of times
 a test's own **premise** was wrong (asserting a 38-entry table stays under $1M when

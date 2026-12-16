@@ -341,7 +341,7 @@ export default async function HomePage() {
             </div>
           </div>
 
-          <LiveTape minConfidence={state?.config.minConfidence ?? 68} duration={state?.config.duration ?? 5} />
+          <LiveTape minClearance={state?.config.minClearance ?? 0.03} duration={state?.config.duration ?? 5} />
         </div>
       </section>
 

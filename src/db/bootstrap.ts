@@ -33,7 +33,7 @@ const STATEMENTS = [
     stake double precision NOT NULL DEFAULT 1,
     max_stake double precision NOT NULL DEFAULT 5,
     payout_rate double precision NOT NULL DEFAULT 0.95,
-    min_confidence integer NOT NULL DEFAULT 68,
+    min_clearance double precision NOT NULL DEFAULT 0.03,
     cooldown_seconds integer NOT NULL DEFAULT 60,
     max_trades_per_session integer NOT NULL DEFAULT 20,
     take_profit double precision NOT NULL DEFAULT 10,
@@ -163,6 +163,14 @@ const STATEMENTS = [
   sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS break_even_probability double precision`,
   sql`ALTER TABLE trades ADD COLUMN IF NOT EXISTS model_clearance double precision`,
   sql`CREATE INDEX IF NOT EXISTS trades_strategy_idx ON trades (strategy)`,
+  // ---- Rise/Fall now gates on modelled clearance, not confluence --------
+  // The confluence score is still computed and shown, but it cannot open a
+  // trade: the gate is the modelled win probability minus the break-even the
+  // payout implies, on the same rail the Touch desk uses. `min_confidence` is
+  // dropped because a config field nothing reads is a lie the console would
+  // keep repeating.
+  sql`ALTER TABLE bot_config ADD COLUMN IF NOT EXISTS min_clearance double precision NOT NULL DEFAULT 0.03`,
+  sql`ALTER TABLE bot_config DROP COLUMN IF EXISTS min_confidence`,
   // ---- Touch / No Touch engine -----------------------------------------
   // Its own config and runtime: a Touch leg is minutes long and priced per
   // barrier, so sharing the Rise/Fall row would let one strategy silently

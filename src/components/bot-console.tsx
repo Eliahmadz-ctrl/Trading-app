@@ -189,7 +189,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
   // Live market data comes straight from Deriv in this browser tab, so the
   // tape, chart and verdict keep moving even on a serverless deployment.
   const live = useLiveSymbol(viewSymbol, {
-    minConfidence: config.minConfidence,
+    minClearance: config.minClearance,
     duration: config.duration,
     payoutRate: config.payoutRate,
   });
@@ -272,7 +272,7 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           symbol: viewSymbol,
-          minConfidence: Number(value("minConfidence")),
+          minClearance: Number(value("minClearance")),
           duration: Number(value("duration")),
           payoutRate: Number(value("payoutRate")),
         }),
@@ -494,7 +494,9 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
               </p>
               <p className="mt-1 text-[11px] leading-snug text-slate-500">{market?.summary}</p>
               <div className="mt-2 flex items-center gap-2">
-                <span className="pill !px-2 !py-0.5 !text-[9px]">gate {config.minConfidence}%</span>
+                <span className="pill !px-2 !py-0.5 !text-[9px]">
+                  gate ≥ +{(Number(config.minClearance) * 100).toFixed(2)} pts
+                </span>
                 <span className="pill !px-2 !py-0.5 !text-[9px]">{market?.regime ?? "—"}</span>
               </div>
             </div>
@@ -758,7 +760,14 @@ export function BotConsole({ initialState }: { initialState: BotState }) {
             <NumberField label="Max stake" value={Number(value("maxStake"))} step={0.5} min={0.35} max={200} onChange={(next) => setValue("maxStake", next)} />
             <NumberField label="Duration (ticks)" value={Number(value("duration"))} step={1} min={1} max={10} onChange={(next) => setValue("duration", Math.round(next))} />
             <NumberField label="Payout rate" value={Number(value("payoutRate"))} step={0.01} min={0.5} max={1.2} onChange={(next) => setValue("payoutRate", next)} />
-            <NumberField label="Min confluence %" value={Number(value("minConfidence"))} step={1} min={40} max={95} onChange={(next) => setValue("minConfidence", Math.round(next))} />
+            <NumberField
+              label="Min clearance (pts)"
+              value={Number(value("minClearance")) * 100}
+              step={0.25}
+              min={0}
+              max={25}
+              onChange={(next) => setValue("minClearance", next / 100)}
+            />
             <NumberField label="Cooldown (sec)" value={Number(value("cooldownSeconds"))} step={5} min={5} max={3600} onChange={(next) => setValue("cooldownSeconds", Math.round(next))} />
             <NumberField label="Max trades / session" value={Number(value("maxTradesPerSession"))} step={1} min={1} max={200} onChange={(next) => setValue("maxTradesPerSession", Math.round(next))} />
             <NumberField label="Max open positions" value={Number(value("maxOpenTrades"))} step={1} min={1} max={5} onChange={(next) => setValue("maxOpenTrades", Math.round(next))} />

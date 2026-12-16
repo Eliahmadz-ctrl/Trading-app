@@ -59,7 +59,13 @@ export const botConfig = pgTable("bot_config", {
   stake: doublePrecision("stake").notNull().default(1),
   maxStake: doublePrecision("max_stake").notNull().default(5),
   payoutRate: doublePrecision("payout_rate").notNull().default(0.95),
-  minConfidence: integer("min_confidence").notNull().default(68),
+  /**
+   * Minimum modelled clearance over break-even, as a probability (0.03 = three
+   * points). This is the trade gate — the same rail `touch_config.minClearance`
+   * uses. It replaced `min_confidence`, which compared a confluence score to a
+   * threshold that was never measured against the payout.
+   */
+  minClearance: doublePrecision("min_clearance").notNull().default(0.03),
   cooldownSeconds: integer("cooldown_seconds").notNull().default(60),
   maxTradesPerSession: integer("max_trades_per_session").notNull().default(20),
   takeProfit: doublePrecision("take_profit").notNull().default(10),

@@ -261,9 +261,19 @@ export function estimateDrift(vol: VolatilityEstimate): {
   const credence = (t * t) / (t * t + 1);
   const shrunkPerTick = rawPerTick * credence;
 
+  // Drift is a MEAN, so it scales linearly with elapsed time: one tick every
+  // `tickSeconds` seconds means `1/tickSeconds` ticks per second, so the
+  // per-second mean is the per-tick mean divided by `tickSeconds`. Volatility
+  // is a STANDARD DEVIATION and scales with the square root of time instead —
+  // see `estimateVolatility`, which divides by `sqrt(tickSeconds)` for that
+  // reason. The two conversions are deliberately different; using the square
+  // root here overstates drift by `sqrt(tickSeconds)` (≈41% on a 2-second
+  // symbol), which tilts every barrier decision that follows.
+  const secondsPerTick = Math.max(vol.tickSeconds, 0.001);
+
   return {
-    perSecond: shrunkPerTick / Math.sqrt(Math.max(vol.tickSeconds, 0.001)),
-    rawPerSecond: rawPerTick / Math.sqrt(Math.max(vol.tickSeconds, 0.001)),
+    perSecond: shrunkPerTick / secondsPerTick,
+    rawPerSecond: rawPerTick / secondsPerTick,
     significance: t,
   };
 }

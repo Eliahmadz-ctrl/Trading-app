@@ -182,8 +182,9 @@ export async function getAnalysisFor(symbol: string, config: BotConfig): Promise
   const market = await getMarket(symbol);
   const analysis = analyzeTicks(market.ticks, {
     symbol,
-    minConfidence: config.minConfidence,
+    minClearance: config.minClearance,
     duration: config.duration,
+    durationUnit: config.durationUnit,
     payoutRate: config.payoutRate,
     strategy: config.strategy,
   });
@@ -535,8 +536,9 @@ async function executeCycle(trigger: "auto" | "manual" | "poll"): Promise<CycleR
 
   const analysis = analyzeTicks(market.ticks, {
     symbol: config.symbol,
-    minConfidence: config.minConfidence,
+    minClearance: config.minClearance,
     duration: config.duration,
+    durationUnit: config.durationUnit,
     payoutRate: config.payoutRate,
     strategy: config.strategy,
   });
@@ -1150,7 +1152,7 @@ export async function updateConfig(patch: Partial<BotConfig>): Promise<BotConfig
     "stake",
     "maxStake",
     "payoutRate",
-    "minConfidence",
+    "minClearance",
     "cooldownSeconds",
     "maxTradesPerSession",
     "takeProfit",
@@ -1184,7 +1186,11 @@ export async function updateConfig(patch: Partial<BotConfig>): Promise<BotConfig
   if (typeof allowed.duration === "number") allowed.duration = Math.max(1, Math.min(10, Math.round(allowed.duration)));
   if (typeof allowed.stake === "number") allowed.stake = Math.max(0.35, Math.min(50, allowed.stake));
   if (typeof allowed.maxStake === "number") allowed.maxStake = Math.max(0.35, Math.min(200, allowed.maxStake));
-  if (typeof allowed.minConfidence === "number") allowed.minConfidence = Math.max(40, Math.min(95, Math.round(allowed.minConfidence)));
+  // Clearance is a probability, so it is clamped as one. Touch ships0.03;
+  // 0 would mean "trade on any edge at all", which is not a gate.
+  if (typeof allowed.minClearance === "number") {
+    allowed.minClearance = Math.max(0, Math.min(0.25, Number(allowed.minClearance.toFixed(4))));
+  }
   if (typeof allowed.maxOpenTrades === "number") allowed.maxOpenTrades = Math.max(1, Math.min(5, Math.round(allowed.maxOpenTrades)));
   if (typeof allowed.maxTradesPerSession === "number") allowed.maxTradesPerSession = Math.max(1, Math.min(200, Math.round(allowed.maxTradesPerSession)));
   if (typeof allowed.takeProfit === "number") allowed.takeProfit = Math.max(0.5, Math.min(10000, allowed.takeProfit));
@@ -1307,8 +1313,9 @@ export async function bootstrapIfEmpty(): Promise<void> {
       const duration = config.duration;
       const liveAnalysis = analyzeTicks(ticks, {
         symbol: config.symbol,
-        minConfidence: config.minConfidence,
+        minClearance: config.minClearance,
         duration,
+        durationUnit: config.durationUnit,
         payoutRate: config.payoutRate,
       });
       await db
@@ -1335,8 +1342,9 @@ export async function bootstrapIfEmpty(): Promise<void> {
         const window = ticks.slice(Math.max(0, index - 180), index + 1);
         const analysis = analyzeTicks(window, {
           symbol: config.symbol,
-          minConfidence: config.minConfidence,
+          minClearance: config.minClearance,
           duration,
+          durationUnit: config.durationUnit,
           payoutRate: config.payoutRate,
         });
         if (analysis.actionable) {
@@ -1528,7 +1536,8 @@ export async function getState(): Promise<BotState> {
 
 export async function runBacktest(input: {
   symbol: string;
-  minConfidence: number;
+  /** Minimum modelled clearance over break-even, as a probability (0.03 = 3 pts). */
+  minClearance: number;
   duration: number;
   payoutRate: number;
   tickCount?: number;
@@ -1542,7 +1551,7 @@ export async function runBacktest(input: {
     const window = ticks.slice(Math.max(0, index - 180), index + 1);
     const analysis = analyzeTicks(window, {
       symbol: input.symbol,
-      minConfidence: input.minConfidence,
+      minClearance: input.minClearance,
       duration: input.duration,
       payoutRate: input.payoutRate,
     });
@@ -1591,6 +1600,6 @@ export async function runBacktest(input: {
     expectancy: executed.length === 0 ? 0 : Number((cumulative / executed.length).toFixed(3)),
     source: market.source,
     duration: input.duration,
-    minConfidence: input.minConfidence,
+    minClearance: input.minClearance,
   };
 }

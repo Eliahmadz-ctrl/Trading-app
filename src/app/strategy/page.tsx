@@ -3,7 +3,7 @@ import Link from "next/link";
 export const metadata = {
   title: "The Pulsebot playbook — Deriv Rise/Fall strategy, connection & API",
   description:
-    "The exact confluence rules, payout math, risk model, Deriv demo/live connection guide and public signal API behind Pulsebot.",
+    "The exact pricing model, payout math, risk model, Deriv demo/live connection guide and public signal API behind Pulsebot.",
 };
 
 const RULES = [
@@ -39,7 +39,7 @@ export default function StrategyPage() {
       <div className="max-w-3xl">
         <div className="flex flex-wrap gap-2">
           <span className="pill pill-lime">Playbook</span>
-          <span className="pill">Engine v1 · confluence</span>
+          <span className="pill">Engine v2 · drift model</span>
           <span className="pill">Rise / Fall only</span>
         </div>
         <h1 className="mt-4 text-[34px] font-bold leading-[1.08] tracking-tight text-white sm:text-[44px]">
@@ -47,7 +47,8 @@ export default function StrategyPage() {
         </h1>
         <p className="mt-4 text-[14px] leading-relaxed text-slate-400">
           Everything the engine does, why it abstains most of the time, how to connect demo and live accounts, and how to
-          consume the signals from your own software. No black boxes — the weights and vetoes are published below.
+          consume the signals from your own software. No black boxes — the pricing model, the diagnostic filter weights and
+          the vetoes are published below.
         </p>
         <div className="mt-6 flex flex-wrap gap-2">
           <Link href="/dashboard" className="btn btn-primary text-[12.5px]">Open the terminal</Link>
@@ -94,9 +95,9 @@ export default function StrategyPage() {
         <div className="card p-5">
           <h2 className="section-title">2 · Decision thresholds</h2>
           <ul className="mt-3 space-y-2.5 text-[11.5px] leading-relaxed text-slate-400">
-            <li><span className="text-white">Publish a signal</span> when confidence ≥ your gate (default 68%), volatility is normal, at least three filters agree and bias is not neutral.</li>
-            <li><span className="text-white">Abstain</span> on compressed ATR, expanded ATR, a neutral EMA fan, or conflicting momentum/RSI.</li>
-            <li><span className="text-white">Confidence formula</span> = 46 + 46·|bias| + 3.2·agreement − 7·conflicts + volatility bonus, capped at 97. A capped 61 is shown whenever volatility fails.</li>
+            <li><span className="text-white">Publish a signal</span> when the modelled win probability clears the break-even the payout implies (51.28% at a 0.95 payout) by at least your clearance gate — default 3.00 points.</li>
+            <li><span className="text-white">Abstain</span> when volatility or drift cannot be measured (under 31 ticks), when the configured duration is not a usable horizon, or when the tape shows no volatility to model.</li>
+            <li><span className="text-white">Confidence formula</span> = 46 + 46·|bias| + 3.2·agreement − 7·conflicts + volatility bonus, capped at 97. <span className="text-amber-200/85">Diagnostic only</span> — it is drawn on the gauge and stored on signals, and it does not open a trade.</li>
             <li><span className="text-white">Cooldown</span> of 30 seconds between published signals so the tape stays readable.</li>
             <li><span className="text-white">Execution</span> only when the risk gate returns allowed — never merely because a signal exists.</li>
           </ul>
@@ -108,7 +109,7 @@ export default function StrategyPage() {
         <div className="card overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/8 px-5 py-4">
             <h2 className="section-title">3 · The six weighted filters</h2>
-            <span className="pill">Total weight 100</span>
+            <span className="pill">Diagnostic · total weight 100</span>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[680px] text-left text-[11.5px]">
@@ -272,7 +273,7 @@ export default function StrategyPage() {
                 ["GET /api/feed", "Feed health per market", "derivSocket vs live, so a relay is never called a socket"],
                 ["GET /api/feed/stream?symbol=R_100", "Server-Sent Events tick stream", "Same buffer the engine reads"],
                 ["POST /api/feed/ingest", "Relay genuine Deriv ticks to the hub", "Used by the browser feed; validated"],
-                ["POST /api/backtest", "Replay the engine over recent ticks", "symbol, minConfidence, duration, payoutRate"],
+                ["POST /api/backtest", "Replay the engine over recent ticks", "symbol, minClearance, duration, payoutRate"],
                 ["GET /api/bot", "Full terminal state", "Config, positions, events, stats"],
                 ["GET /api/health", "Database liveness", "For uptime monitors"],
               ].map((row) => (
@@ -323,8 +324,8 @@ export default function StrategyPage() {
         <div className="mt-4 grid gap-3 md:grid-cols-2">
           {[
             ["Can Pulsebot guarantee profit?", "No. Nothing can on a random synthetic index. The engine improves selectivity and enforces survival rules; it cannot change the payout mathematics."],
-            ["Is 78% confidence a 78% win rate?", "No. It is a weighted confluence score. Treat the backtest and the settled track record as your only evidence — and only above ~100 trades."],
-            ["Why does it often show NO TRADE?", "Because most tick windows do not satisfy six filters at once. Forced trades are how accounts bleed to spread-equivalent payout gaps."],
+            ["Is 78% confidence a 78% win rate?", "No. It is a weighted confluence score and it is not the gate — the gate is the modelled win probability minus the break-even. Treat the backtest and the settled track record as your only evidence, and only above ~100 trades."],
+            ["Why does it often show NO TRADE?", "Because most tick windows cannot be modelled into a win probability that clears break-even plus your margin. On a driftless walk that probability is 50% against a 51.28% break-even, so refusing is the correct answer. Forced trades are how accounts bleed to spread-equivalent payout gaps."],
             ["Does the bot keep trading if I close the tab?", "The server-side runner continues while this deployment stays alive. It stops when the process restarts, the account is switched, or a rail trips — restart from the terminal."],
             ["Should I use martingale?", "Prefer no. At 1.95× payout a losing streak is normal; doubling stakes converts a drawdown into a wipe-out. If used, cap steps and max stake."],
             ["Which markets work best?", "The volatility indices (V10–V100 and their 1-second variants) are the documented set here. Range Break and Jump indices behave differently and are not tuned for this engine."],

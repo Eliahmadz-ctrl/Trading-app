@@ -3,7 +3,8 @@
 A full-stack Next.js + PostgreSQL application that:
 
 1. Streams Deriv synthetic-index ticks (public API, no credentials needed).
-2. Scores Rise/Fall setups with a six-filter confluence engine and **abstains** when the filters disagree.
+2. Prices Rise/Fall from measured volatility and drift, and **abstains** unless the modelled win probability
+   clears the break-even the payout implies.
 3. Publishes timestamped, shareable signal cards (`/signals`) with an auto-graded track record.
 4. Executes the same signals in **paper**, **demo (VRTC)** or **live** mode behind hard risk rails.
 5. Connects your Deriv account with **OAuth 2.0 (PKCE)** — you approve on Deriv, no token is ever pasted or stored in
@@ -12,8 +13,9 @@ A full-stack Next.js + PostgreSQL application that:
 ## Risk reality
 
 Rise/Fall pays roughly 1.95× on a win, so break-even accuracy is **~51.3%**. Synthetic indices are random by
-design; no indicator, bot or signal can guarantee profit. A confluence score is **not** a win probability. Paper
-first, then demo, then only risk money you can afford to lose. Nothing here is financial advice.
+design; no indicator, bot or signal can guarantee profit. The gate is a **modelled win probability** compared against
+that break-even — the confluence score on the dashboard is a diagnostic, not the gate. Paper first, then demo, then
+only risk money you can afford to lose. Nothing here is financial advice.
 
 ## Running
 
@@ -178,7 +180,7 @@ being read as the other.
 
 | Page | Strategy | Decided by | Contracts |
 | --- | --- | --- | --- |
-| `/dashboard` | Rise / Fall | direction | `CALL`, `PUT` |
+| `/dashboard` | Rise / Fall | modelled win probability vs break-even | `CALL`, `PUT` |
 | `/strategies/touch` | Touch / No Touch | volatility | `ONETOUCH`, `NOTOUCH` |
 | `/strategies/contracts` | Contract catalogue (reference) | pricing | all 36 |
 
@@ -202,6 +204,13 @@ evidence line, unique ids and hrefs, and that the page file it points at actuall
 exists on disk. It also checks the UI reads the registry rather than hardcoding
 names, and that the terminal no longer embeds the barrier panels.
 
+`npx tsx scripts/verify-rise-fall.ts` (62 assertions) pins the Rise/Fall gate. The
+one that matters most: a tape whose confluence score clears the old 68% threshold
+must still be **refused**, because the gate is now the modelled win probability
+minus the break-even the payout implies — measured volatility, measured drift,
+`Φ(drift·√T / vol)`, then a clearance margin. The confluence score, its six
+filters and the gauge are all still rendered, and none of them can open a trade.
+
 ## Which contracts can carry an edge
 
 `src/lib/contracts.ts` classifies every `contract_type` Deriv offers and, where the
@@ -218,7 +227,7 @@ proposal, not from configuration. Three families fall out of it:
 
 | Family | Contracts | Why |
 | --- | --- | --- |
-| **Fixed 50/50** | `CALL`, `PUT`, `DIGITEVEN`, `DIGITODD`, `EXPIRYRANGE`, `EXPIRYMISS` | A single comparison on a driftless walk. Payout sits below even money, so EV is negative by a fixed, knowable amount. No filter changes it. |
+| **Fixed 50/50** | `CALL`, `PUT`, `DIGITEVEN`, `DIGITODD`, `EXPIRYRANGE`, `EXPIRYMISS` | A single comparison on a driftless walk, so this row quotes the **driftless baseline** of 50%. Payout sits below even money, so against that baseline EV is negative by a fixed, knowable amount. The Rise/Fall engine estimates drift separately and will not trade unless its own probability beats the break-even — see `src/lib/analysis.ts` — but this catalogue does not take a model output as its input. |
 | **Countable** | `DIGITMATCH`, `DIGITDIFF`, `DIGITOVER`, `DIGITUNDER`, `TICKHIGH`, `TICKLOW`, `RUNHIGH`, `RUNLOW` | Probability is closed-form: `(9-barrier)/10` for Digit Over, `barrier/10` for Digit Under, `0.2` for High/Low Tick, `0.5^n` for Only Ups/Downs. Deriv prices from the same count, so a higher win rate buys a proportionally smaller payout. |
 | **Model-dependent** | `ONETOUCH`, `NOTOUCH`, `RANGE`, `UPORDOWN`, `ACCU`, `LBHIGH`/`LBLOW`/`LBHIGHLOW`, `MULTUP`/`MULTDOWN`, `VANILLALONGCALL`/`PUT`, `CALLSPREAD`/`PUTSPREAD`, `RESETCALL`/`PUT`, `ASIANU`/`ASIAND` | Settles on the whole price path, so no closed-form probability exists. These are the **only** contracts where a model of your own can disagree with the venue. |
 
@@ -442,8 +451,8 @@ account must be `connected`. No `DERIV_APP_ID`, no order: the error says so
 rather than failing silently.
 
 ```
-npx tsx scripts/verify-touch-bot.ts     # 26 assertions on the decision logic
-npx tsx scripts/verify-touch-cycle.ts   # 15 assertions, full cycle against a stub venue
+npx tsx scripts/verify-touch-bot.ts     # 108 assertions on the decision logic
+npx tsx scripts/verify-touch-cycle.ts   # 22 assertions, full cycle against a stub venue
 ```
 
 The cycle test stands up a stub gateway that prices Touch from the *true*

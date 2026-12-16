@@ -359,6 +359,24 @@ check("a sustained decline has a real t-statistic", strongDrift.significance < -
 check("the shrunk drift keeps its sign", strongDrift.perSecond < 0, true);
 check("shrinkage does not invert or exaggerate the trend", Math.abs(strongDrift.perSecond) <= Math.abs(strongDrift.rawPerSecond), true);
 
+// Drift is a MEAN, so it converts to per-second by dividing by tickSeconds —
+// NOT by sqrt(tickSeconds), which is the volatility rule. On a 2-second symbol
+// the square-root form overstates drift by ~41%, and no other assertion here
+// pinned the scaling: the suite passed with the wrong divisor too.
+const scalingVol = estimateVolatility(trending)!;
+const scalingDrift = estimateDrift(scalingVol);
+const perSecondIfWrongDivisor = scalingVol.drift / Math.sqrt(Math.max(scalingVol.tickSeconds, 0.001));
+check(
+  "rawPerSecond is the per-tick mean divided by tickSeconds",
+  Math.abs(scalingDrift.rawPerSecond * scalingVol.tickSeconds - scalingVol.drift) < 1e-18,
+  true,
+);
+check(
+  "the divisor is tickSeconds, not sqrt(tickSeconds)",
+  scalingVol.tickSeconds === 1 || Math.abs(scalingDrift.rawPerSecond - perSecondIfWrongDivisor) > 1e-12,
+  true,
+);
+
 // The side must survive the order path's re-anchoring. anchorBarrier used to add
 // the distance unconditionally, rebuilding every barrier ABOVE spot.
 check("anchorBarrier rebuilds above spot", anchorBarrier(487.2, 0.0003, 2, 1) > 487.2, true);

@@ -100,7 +100,7 @@ export function TouchDesk({ initial }: { initial: TouchDeskState }) {
     setForm((prev) => ({ ...prev, [key]: next }));
 
   const live = useLiveSymbol(config.symbol, {
-    minConfidence: 50,
+    minClearance: 0.03,
     duration: Math.max(1, Math.round(config.durationMinutes / 2)),
     payoutRate: 0.2,
   });

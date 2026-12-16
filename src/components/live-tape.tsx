@@ -14,8 +14,8 @@ const SYMBOL = "R_100";
  * connections), so the hero chart and the "feed connected" line are real even
  * when this page is served as a static/edge asset.
  */
-export function LiveTape({ minConfidence = 68, duration = 5 }: { minConfidence?: number; duration?: number }) {
-  const live = useLiveSymbol(SYMBOL, { minConfidence, duration, payoutRate: 0.95 });
+export function LiveTape({ minClearance = 0.03, duration = 5 }: { minClearance?: number; duration?: number }) {
+  const live = useLiveSymbol(SYMBOL, { minClearance, duration, payoutRate: 0.95 });
   const analysis: Analysis | null = live.analysis;
   const spot = analysis?.price ?? live.ticks[live.ticks.length - 1]?.quote ?? 0;
   const change = analysis?.indicators.changePct ?? 0;
@@ -93,7 +93,7 @@ export function LiveTape({ minConfidence = 68, duration = 5 }: { minConfidence?:
 
 /** Compact live status line used under the hero stats. */
 export function LiveStatusLine() {
-  const live = useLiveSymbol(SYMBOL, { minConfidence: 68, duration: 5, payoutRate: 0.95 });
+  const live = useLiveSymbol(SYMBOL, { minClearance: 0.03, duration: 5, payoutRate: 0.95 });
   const tone =
     live.status === "live"
       ? { dot: "bg-rise", text: "Live Deriv feed connected in your browser · streaming ticks", color: "text-slate-500" }
