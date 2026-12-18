@@ -2,6 +2,7 @@ import Navbar from "../components/Navbar"
 import Hero from "../components/Hero"
 import HowItWorks from "../components/HowItWorks"
 import Features from "../components/Features"
+import LiveDemo from "../components/LiveDemo"
 import Pricing from "../components/Pricing"
 import FAQ from "../components/FAQ"
 import Footer from "../components/Footer"
@@ -14,7 +15,7 @@ export default function Page() {
       {/* Stats bar */}
       <section className="py-6">
         <div className="max-w-7xl mx-auto px-6">
-          <div className="rounded-[20px] bg-surface border border-border px-6 py-4 flex flex-wrap gap-6 itemscenter justify-between">
+          <div className="rounded-[20px] bg-surface border border-border px-6 py-4 flex flex-wrap gap-6 items-center justify-between">
             <div className="flex items-center gap-3">
               <span className="w-2 h-2 rounded-full bg-accent2 animate-pulse" />
               <span className="text-xs font-mono text-muted">ENGINE STATUS</span>
@@ -30,6 +31,7 @@ export default function Page() {
       </section>
       <HowItWorks />
       <Features />
+      <LiveDemo />
 
       {/* Dashboard preview */}
       <section className="py-10">
@@ -37,7 +39,7 @@ export default function Page() {
           <div className="rounded-[24px] bg-surface border border-border overflow-hidden">
             <div className="px-6 py-4 flex items-center justify-between border-b border-border">
               <div className="font-black">Live Dashboard Preview</div>
-              <span className="text-xs font-mono px-2.5 py-1 rounded-full bg-accent/10 border border-accent/20 text-accent">/api/signals • /api/stats</span>
+              <span className="text-xs font-mono px-2.5 py-1 rounded-full bg-accent/10 border border-accent/20 text-accent">/api/signal • /api/health</span>
             </div>
             <div className="grid lg:grid-cols-[1.2fr_0.8fr] gap-0">
               <div className="p-6 border-r border-border">

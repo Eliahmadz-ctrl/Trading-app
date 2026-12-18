@@ -1,5 +1,7 @@
+"use client"
+import TelegramButton from "./TelegramButton"
+
 export default function Footer() {
-  const botUrl = process.env.NEXT_PUBLIC_BOT_URL || "https://t.me/aitradeforge_bot?profile"
   return (
     <footer className="py-10 border-t border-border bg-bg">
       <div className="max-w-7xl mx-auto px-6">
@@ -13,13 +15,16 @@ export default function Footer() {
             <div className="mt-3 text-xs text-muted max-w-xl">Not financial advice. Binary options are high-risk. Signals are generated automatically from technical indicators & optional AI vision — they are not guarantees. Always verify payout & expiry on your ticket. Use demo first, set daily loss cap & kill switch.</div>
           </div>
           <div className="flex gap-3">
-            <a href={botUrl} target="_blank" className="px-5 py-2.5 rounded-full bg-accent text-white font-bold">Open Bot</a>
-            <a href="#tiers" className="px-5 py-2.5 rounded-full bg-surface border border-border font-bold">View tiers</a>
+            <TelegramButton size="sm" />
+            <a href="#tiers" className="px-5 py-2.5 rounded-full bg-surface border border-border font-bold text-sm">View tiers</a>
           </div>
         </div>
-        <div className="mt-8 pt-6 border-t border-border flex flex-col md:flex-row items-center justify-between gap-3 text-xs text-muted">
+        <div className="mt-6 text-xs text-muted bg-surface border border-border rounded-2xl p-3">
+          <b className="text-white">Can’t open Telegram?</b> Use the <a href="#live-demo" className="text-accent underline">Live Demo</a> above — same signals without Telegram. Or copy <code className="px-1.5 py-0.5 rounded bg-bg border border-border">https://t.me/aitradeforge_bot</code> and paste in Telegram app → search @aitradeforge_bot.
+        </div>
+        <div className="mt-6 pt-6 border-t border-border flex flex-col md:flex-row items-center justify-between gap-3 text-xs text-muted">
           <span>© {new Date().getFullYear()} AI Trade Forge • Built for Pocket Option (unofficial)</span>
-          <span className="font-mono">Support: @SuppTFAI_bot • Postback: /webhook/pocket</span>
+          <span className="font-mono">Support: @SuppTFAI_bot • Web demo: /api/signal</span>
         </div>
       </div>
     </footer>

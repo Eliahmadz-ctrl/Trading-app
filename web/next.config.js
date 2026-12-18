@@ -1,9 +1,3 @@
 /** @type {import('next').NextConfig} */
-const nextConfig = {
-  async rewrites() {
-    return [
-      { source: "/health", destination: "/api/health" }
-    ]
-  }
-}
+const nextConfig = {}
 module.exports = nextConfig

@@ -1,9 +1,9 @@
 "use client"
 import { motion } from "framer-motion"
-import { Sparkles, Shield, Zap, ArrowRight, Play } from "lucide-react"
+import { Sparkles, Shield, Zap, ArrowRight, Play, Monitor } from "lucide-react"
+import TelegramButton from "./TelegramButton"
 
 export default function Hero() {
-  const botUrl = process.env.NEXT_PUBLIC_BOT_URL || "https://t.me/aitradeforge_bot?profile"
   return (
     <section className="relative overflow-hidden pt-28 pb-10">
       <div className="absolute inset-0 grid-pattern opacity-40" />
@@ -23,20 +23,26 @@ export default function Hero() {
               Dual-regime engine (TREND vs RANGE) with ADX gating, session killzones &amp; news shock shield. Every signal is <b className="text-white">closed-candle only</b> — no repaint, with chart &amp; expiry suggestion. You approve every trade.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
-              <a href={botUrl} target="_blank" className="px-6 py-3.5 rounded-full bg-accent text-white font-extrabold shadow-glow flex items-center gap-2 hover:bg-accent/90">
+              <TelegramButton variant="primary" size="lg">
                 Launch Telegram Bot <ArrowRight size={16} />
+              </TelegramButton>
+              <a href="#live-demo" className="px-6 py-3.5 rounded-full bg-surface border border-border font-bold flex items-center gap-2 hover:bg-surface2">
+                <Monitor size={16} /> Try in Browser
               </a>
               <a href="#how" className="px-6 py-3.5 rounded-full bg-surface border border-border font-bold flex items-center gap-2 hover:bg-surface2">
-                <Play size={16} /> See how it works
+                <Play size={16} /> How it works
               </a>
             </div>
-            <div className="mt-6 flex flex-wrap gap-2 text-xs">
+            <div className="mt-3 text-xs text-muted">
+              Can’t open Telegram? Use <a href="#live-demo" className="text-accent underline">Live Demo below</a> — same engine, no app needed.
+            </div>
+            <div className="mt-4 flex flex-wrap gap-2 text-xs">
               <span className="px-3 py-1.5 rounded-full bg-surface border border-border flex items-center gap-2"><Shield size={12} className="text-accent2" /> Manual approval — no auto-trade</span>
               <span className="px-3 py-1.5 rounded-full bg-surface border border-border flex items-center gap-2"><Zap size={12} className="text-accent" /> 45 assets • 30s–15m expiries</span>
             </div>
             <div className="mt-6 grid grid-cols-3 gap-4 max-w-lg">
               {[
-                { k: "Signals/day", v: "15–∞", s: "tiered" },
+                { k: "Signals/day", v: "Unlimited", s: "open access" },
                 { k: "Avg. confidence", v: "68–82%", s: "threshold" },
                 { k: "Assets", v: "45", s: "forex/crypto/OTC" },
               ].map(i => (
