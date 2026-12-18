@@ -1,9 +1,9 @@
 "use client"
 export default function HowItWorks() {
   const steps = [
-    { n: "01", t: "Register via partner link", d: "Tap the bot’s Register button. Postback tracks trader_id + click_id so we can verify. No password in Telegram.", c: "Partner link → Pocket Option sign-up" },
-    { n: "02", t: "Verify Trader ID + deposit", d: "Enter your Pocket Option Trader ID (profile → ID). After registration you get 15/day; after $10+ deposit → 25/day auto.", c: "Trader ID + postback" },
-    { n: "03", t: "Pick asset & get signal", d: "Choose EUR/USD OTC, BTC, GOLD… Engine scans 45 markets, respects cooldown & news shield, then sends CALL/PUT with chart.", c: "Closed-candle confluence" },
+    { n: "01", t: "Open the bot", d: "Tap Open Telegram Bot — no sign-up form, no referral link, no Trader ID needed.", c: "One tap → ready" },
+    { n: "02", t: "Pick asset & expiry", d: "Choose EUR/USD OTC, BTC, GOLD… or override expiry. OTC works 24/7 for weekends.", c: "45 assets • 30s–15m" },
+    { n: "03", t: "Get signal + chart", d: "Engine scans with TREND vs RANGE, killzones & news shield, then sends CALL/PUT with confidence & chart.", c: "Closed-candle confluence" },
     { n: "04", t: "Confirm on Pocket Option", d: "Check stake, payout % & expiry on your ticket. Signal is a suggestion with a timestamp — not a reservation.", c: "You approve every trade" },
   ]
   return (
@@ -11,7 +11,7 @@ export default function HowItWorks() {
       <div className="max-w-7xl mx-auto px-6">
         <div className="flex items-center justify-between flex-wrap gap-4">
           <h2 className="text-3xl font-black">How it works</h2>
-          <span className="text-xs font-mono px-3 py-1 rounded-full bg-accent/10 border border-accent/20 text-accent">4 STEPS • 2 MIN SETUP</span>
+          <span className="text-xs font-mono px-3 py-1 rounded-full bg-accent/10 border border-accent/20 text-accent">4 STEPS • UNDER 1 MIN</span>
         </div>
         <div className="mt-8 grid md:grid-cols-4 gap-4">
           {steps.map(s => (

@@ -1,7 +1,7 @@
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 import os
-from .config import REFERRAL_BASE_URL, SUPPORT_USERNAME, REFERRAL_RU_URL
+from .config import SUPPORT_USERNAME
 
 def main_menu():
     b = InlineKeyboardBuilder()
@@ -10,28 +10,8 @@ def main_menu():
           InlineKeyboardButton(text="⏱ Expiry", callback_data="choose_expiry"))
     b.row(InlineKeyboardButton(text="👤 Profile", callback_data="profile"),
           InlineKeyboardButton(text="⚙️ Settings", callback_data="settings"))
-    b.row(InlineKeyboardButton(text="🎁 Invite Friends", callback_data="referral"),
-          InlineKeyboardButton(text="💬 Support", url=f"https://t.me/{SUPPORT_USERNAME}"))
+    b.row(InlineKeyboardButton(text="💬 Support", url=f"https://t.me/{SUPPORT_USERNAME}"))
     b.row(InlineKeyboardButton(text="🌐 Web Dashboard", url="https://your-vercel-url.vercel.app"))
-    return b.as_markup()
-
-def registration_kb(user_id: int):
-    base = REFERRAL_BASE_URL
-    # attach click_id = user_id for postback tracking
-    sep = "&" if "?" in base else "?"
-    url = f"{base}{sep}click_id={user_id}&sub_id={user_id}"
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="🔗 Step 1 — Register on Pocket Option", url=url))
-    b.row(InlineKeyboardButton(text="✅ Step 2 — I Registered", callback_data="check_reg"))
-    b.row(InlineKeyboardButton(text="💳 I Deposited", callback_data="check_deposit"))
-    b.row(InlineKeyboardButton(text="🆘 Support", url=f"https://t.me/{SUPPORT_USERNAME}"))
-    return b.as_markup()
-
-def verify_kb():
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="🔄 Re-check Status", callback_data="check_reg"))
-    b.row(InlineKeyboardButton(text="🆔 Enter Trader ID", callback_data="enter_trader_id"))
-    b.row(InlineKeyboardButton(text="⬅️ Back", callback_data="back_main"))
     return b.as_markup()
 
 def asset_kb(assets: list, page: int = 0, per_page: int = 12):
@@ -69,7 +49,6 @@ def signal_action_kb(asset: str):
 def profile_kb():
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="🔄 Refresh", callback_data="profile"))
-    b.row(InlineKeyboardButton(text="🎁 Invite Friends", callback_data="referral"))
     b.row(InlineKeyboardButton(text="⬅️ Menu", callback_data="back_main"))
     return b.as_markup()
 
@@ -80,13 +59,5 @@ def settings_kb(min_conf: int):
     b.add(InlineKeyboardButton(text="➕", callback_data="conf:up"))
     b.adjust(3)
     b.row(InlineKeyboardButton(text="🔔 Alerts ON/OFF", callback_data="toggle_alerts"))
-    b.row(InlineKeyboardButton(text="⬅️ Back", callback_data="back_main"))
-    return b.as_markup()
-
-def referral_kb(bot_username: str, user_id: int):
-    link = f"https://t.me/{bot_username}?start=ref_{user_id}"
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="📤 Share Invite Link", url=f"https://t.me/share/url?url={link}&text=Join%20AI%20Trade%20Forge%20-%20Pocket%20Option%20AI%20Signals"))
-    b.row(InlineKeyboardButton(text="📋 Copy Link", callback_data="copy_ref"))
     b.row(InlineKeyboardButton(text="⬅️ Back", callback_data="back_main"))
     return b.as_markup()
