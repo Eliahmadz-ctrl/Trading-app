@@ -1,0 +1,29 @@
+version: "3.9"
+services:
+  bot:
+    build: .
+    env_file: .env
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./trading_bot.db:/app/trading_bot.db
+    restart: unless-stopped
+    command: python main.py
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    env_file: .env
+    depends_on: [bot]
+
+# For Postgres use:
+#  postgres:
+#    image: postgres:16
+#    environment:
+#      POSTGRES_PASSWORD: changeme
+#      POSTGRES_DB: signal_bot
+#    volumes: [pgdata:/var/lib/postgresql/data]
+#volumes: { pgdata: {} }
