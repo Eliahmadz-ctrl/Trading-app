@@ -576,6 +576,30 @@ export async function runOverUnderCycle(trigger: "auto" | "manual"): Promise<Ove
   if (fresh.engineMode !== "paper" && !activeAccount) {
     return { ran: true, reason: "no Deriv account connected", gate, entry: fresh.entry, stake, placed: null };
   }
+  // The mode has to match the token, not merely exist beside it. Without this a
+  // desk left on DEMO happily spends a real account, and one left on LIVE trades
+  // a VRTC one — the Rise/Fall gate refuses both, and this one has to hold the
+  // same line or the two bots behave differently on the same account rail.
+  if (fresh.engineMode === "demo" && activeAccount && !activeAccount.isVirtual) {
+    return {
+      ran: true,
+      reason: "DEMO mode needs a demo (VRTC) account — the active token is a real one",
+      gate,
+      entry: fresh.entry,
+      stake,
+      placed: null,
+    };
+  }
+  if (fresh.engineMode === "live" && activeAccount?.isVirtual) {
+    return {
+      ran: true,
+      reason: "LIVE mode needs a real account — the active token is a demo",
+      gate,
+      entry: fresh.entry,
+      stake,
+      placed: null,
+    };
+  }
 
   const barrier = config.barrier;
   const side = config.contractType === "DIGITUNDER" ? "DIGITUNDER" : "DIGITOVER";
@@ -756,8 +780,32 @@ export async function updateOverUnderConfig(patch: Partial<OverUnderConfig>): Pr
 }
 
 export async function startOverUnderBot(mode: "paper" | "demo" | "live"): Promise<void> {
-  await ensureOverUnderRows();
-  const { state } = await ensureOverUnderRows();
+  const { config, state } = await ensureOverUnderRows();
+
+  // Refuse here rather than a cycle later. The entry gate checks the same
+  // things, but by then `running` is already true and the only evidence is a
+  // `lastError` the operator has to go looking for — the desk would read
+  // "live cycle" while nothing was ever going to be traded.
+  if (mode !== "paper") {
+    const rows = await db.select().from(accounts).orderBy(desc(accounts.id));
+    const active =
+      rows.find((row) => row.id === config.activeAccountId) ??
+      rows.find((row) => row.status === "connected") ??
+      null;
+    if (!active) {
+      throw new Error("No Deriv account connected. Link a demo (VRTC) or live token first.");
+    }
+    if (mode === "demo" && !active.isVirtual) {
+      throw new Error("DEMO start needs a demo (VRTC) account — the active token is a real one.");
+    }
+    if (mode === "live" && active.isVirtual) {
+      throw new Error("LIVE start needs a real account — the active token is a demo.");
+    }
+    if (mode === "live" && !config.liveArmed) {
+      throw new Error("LIVE start needs the arming switch on the Bot tab first.");
+    }
+  }
+
   await db
     .update(overUnderRuntime)
     .set({
@@ -809,6 +857,23 @@ export type OverUnderDesk = {
   worstCase: number;
   lossCost: number;
   nextStake: number;
+  /**
+   * The account rail, surfaced so the desk can offer demo and live as start
+   * modes rather than only ever offering paper. Same shape the Touch desk
+   * exposes — the selector reads `accountType` to know which funded modes are
+   * actually reachable.
+   */
+  accounts: Array<{
+    id: number;
+    loginId: string;
+    label: string;
+    accountType: string;
+    currency: string;
+    balance: number;
+    status: string;
+    api: string;
+  }>;
+  activeAccountId: number | null;
   recent: Array<{
     id: number;
     contractType: string;
@@ -823,21 +888,32 @@ export type OverUnderDesk = {
 
 export async function getOverUnderDeskState(): Promise<OverUnderDesk> {
   const { config, state } = await ensureOverUnderRows();
-  const recent = await db
-    .select({
-      id: trades.id,
-      contractType: trades.contractType,
-      symbol: trades.symbol,
-      stake: trades.stake,
-      barrier: trades.barrier,
-      status: trades.status,
-      profit: trades.profit,
-      openedAt: trades.openedAt,
-    })
-    .from(trades)
-    .where(eq(trades.strategy, OVER_UNDER_STRATEGY))
-    .orderBy(desc(trades.id))
-    .limit(12);
+  const [accountRows, recent] = await Promise.all([
+    db.select().from(accounts).orderBy(desc(accounts.id)),
+    db
+      .select({
+        id: trades.id,
+        contractType: trades.contractType,
+        symbol: trades.symbol,
+        stake: trades.stake,
+        barrier: trades.barrier,
+        status: trades.status,
+        profit: trades.profit,
+        openedAt: trades.openedAt,
+      })
+      .from(trades)
+      .where(eq(trades.strategy, OVER_UNDER_STRATEGY))
+      .orderBy(desc(trades.id))
+      .limit(12),
+  ]);
+
+  // Same resolution the Touch desk uses: honour the configured account, else the
+  // newest connected one, so a freshly linked token is immediately usable rather
+  // than sitting in the rail while the selector reports "connect".
+  const activeAccount =
+    accountRows.find((row) => row.id === config.activeAccountId) ??
+    accountRows.find((row) => row.status === "connected") ??
+    null;
 
   return {
     config,
@@ -846,6 +922,17 @@ export async function getOverUnderDeskState(): Promise<OverUnderDesk> {
     worstCase: worstCaseLoss(ladderConfig(config)),
     lossCost: lossCostAtRung(config.principal, state.earned),
     nextStake: state.nextStake || stakeForRung(config.principal, state.earned),
+    accounts: accountRows.map((row) => ({
+      id: row.id,
+      loginId: row.loginId,
+      label: row.label,
+      accountType: row.accountType,
+      currency: row.currency,
+      balance: row.balance,
+      status: row.status,
+      api: row.api,
+    })),
+    activeAccountId: activeAccount?.id ?? null,
     recent,
   };
 }

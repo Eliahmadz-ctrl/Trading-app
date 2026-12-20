@@ -60,6 +60,33 @@ export function OverUnderDesk({ initial }: { initial: DeskState }) {
   // copy of the catalogue is frozen at whatever shipped.
   const { instruments } = useInstruments();
   const running = state.running;
+
+  /**
+   * Demo and live are start modes here, exactly as they are on the Rise/Fall
+   * and Touch desks. This button used to hardcode `mode: "paper"`, which meant a
+   * connected VRTC token sat in the rail below and there was no control that
+   * ever offered it to the engine — not a default, a decision the operator was
+   * never given.
+   */
+  type EngineMode = "paper" | "demo" | "live";
+  const engineMode = (state.engineMode as EngineMode) || "paper";
+  const [startMode, setStartMode] = useState<EngineMode>(
+    engineMode === "demo" || engineMode === "live" ? engineMode : "demo",
+  );
+  // Once running the selector follows the engine, so it always shows what is
+  // actually executing rather than what was last clicked.
+  const shownMode: EngineMode = running ? engineMode : startMode;
+
+  const activeAccount = desk.accounts.find((account) => account.id === desk.activeAccountId) ?? null;
+  const hasDemo = desk.accounts.some((account) => account.accountType === "demo");
+  const hasLive = desk.accounts.some((account) => account.accountType !== "demo");
+  // Checked here so the button is disabled with a reason, rather than sending a
+  // start the gate will refuse a cycle later — a refusal the operator would
+  // only see after the engine had already begun running.
+  const accountReady =
+    activeAccount !== null &&
+    activeAccount.status === "connected" &&
+    (startMode === "demo" ? activeAccount.accountType === "demo" : activeAccount.accountType !== "demo");
   const decision = (state.lastDecision ?? null) as { gate?: string; gateAllowed?: boolean } | null;
 
   const call = useCallback(async (action: string, extra: Record<string, unknown> = {}) => {
@@ -210,14 +237,66 @@ export function OverUnderDesk({ initial }: { initial: DeskState }) {
               </span>
             </div>
 
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <label>
+                <span className="field-label">Start mode</span>
+                <select
+                  value={shownMode}
+                  onChange={(event) => setStartMode(event.target.value as EngineMode)}
+                  disabled={running}
+                  className="field !py-1.5"
+                  aria-label="Start mode"
+                >
+                  <option value="paper">Paper · no token</option>
+                  <option value="demo" disabled={!hasDemo}>
+                    Demo · {hasDemo ? "VRTC token" : "connect"}
+                  </option>
+                  <option value="live" disabled={!hasLive}>
+                    Live · real money
+                  </option>
+                </select>
+              </label>
+              <label>
+                <span className="field-label">Active account</span>
+                <div className="field mono flex items-center !py-1.5 text-[11.5px]">
+                  {activeAccount ? (
+                    <span className="truncate">
+                      {activeAccount.accountType} · {activeAccount.loginId}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">none connected</span>
+                  )}
+                </div>
+              </label>
+            </div>
+
+            {startMode !== "paper" && !accountReady && (
+              <p className="mt-1.5 text-[10.5px] leading-relaxed text-amber-300/90">
+                {desk.accounts.length === 0 ? (
+                  <>
+                    No Deriv account linked yet. Add a token on the{" "}
+                    <a href="/dashboard" className="underline hover:text-amber-200">
+                      terminal
+                    </a>{" "}
+                    — demo (VRTC) and real accounts are both accepted, then come back and start.
+                  </>
+                ) : (
+                  <>
+                    The linked account does not match this mode. The engine refuses to start rather than
+                    spend the wrong one — pick the matching mode or link the matching token.
+                  </>
+                )}
+              </p>
+            )}
+
             <div className="mt-3 flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={busy !== null || running}
-                onClick={() => void call("start", { mode: "paper" })}
+                disabled={busy !== null || running || (startMode !== "paper" && !accountReady)}
+                onClick={() => void call("start", { mode: startMode })}
                 className="btn btn-primary !py-1.5 text-[11.5px] disabled:opacity-40"
               >
-                Start (paper)
+                Start {shownMode} engine
               </button>
               <button
                 type="button"
