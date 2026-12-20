@@ -355,7 +355,89 @@ export const compoundRuntime = pgTable("compound_runtime", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * Over/Under (digit) strategy — its own bot, its own ladder state.
+ *
+ * A separate pair of tables rather than a `strategy` discriminator on
+ * `compound_config`, for the same reason the Touch engine has its own: the
+ * ladder arithmetic is shared, but the *decision* is not. The compound ladder
+ * asks "where am I in the rung sequence"; this bot also has to ask "which digit
+ * did the tape actually land on, and does clearing the barrier beat the price
+ * the venue is charging". Two decisions, two places to read the settings from,
+ * so a change to one desk's rails cannot silently move the other's.
+ */
+export const overUnderConfig = pgTable("over_under_config", {
+  id: integer("id").primaryKey().default(1),
+  symbol: text("symbol").notNull().default("R_100"),
+  /** Barrier digit. DIGITOVER accepts 0–8, DIGITUNDER accepts 1–9. */
+  barrier: integer("barrier").notNull().default(5),
+  /** Which side of the barrier is being bought. */
+  contractType: text("contract_type").notNull().default("DIGITOVER"),
+  /** Contract length, in `durationUnit`. Sent to Deriv as `duration`. */
+  duration: integer("duration").notNull().default(5),
+  /** How `duration` is read — Deriv's own enum, not free text. */
+  durationUnit: text("duration_unit").notNull().default("t"),
+  /** Stake at rung 1, and the exact cost of a loss at any rung. */
+  principal: doublePrecision("principal").notNull().default(1),
+  /** Consecutive wins that complete a run. */
+  entries: integer("entries").notNull().default(6),
+  /** Runs that may fail before the bot stops for good. */
+  maxFailedAttempts: integer("max_failed_attempts").notNull().default(4),
+  /** How much measured probability must beat break-even by before a trade. */
+  minClearance: doublePrecision("min_clearance").notNull().default(0.03),
+  /** Absolute floor on the measured probability, independent of clearance. */
+  minWinProbability: doublePrecision("min_win_probability").notNull().default(0.5),
+  /** Ticks of tape required before the distribution is trusted at all. */
+  minSamples: integer("min_samples").notNull().default(120),
+  autoTrade: boolean("auto_trade").notNull().default(true),
+  cooldownSeconds: integer("cooldown_seconds").notNull().default(60),
+  /** Money stops. `0` means OFF, not "instantly hit". */
+  stopLoss: doublePrecision("stop_loss").notNull().default(0),
+  takeProfit: doublePrecision("take_profit").notNull().default(0),
+  liveArmed: boolean("live_armed").notNull().default(false),
+  activeAccountId: integer("active_account_id"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const overUnderRuntime = pgTable("over_under_runtime", {
+  id: integer("id").primaryKey().default(1),
+  running: boolean("running").notNull().default(false),
+  engineMode: text("engine_mode").notNull().default("paper"),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  stopReason: text("stop_reason"),
+  /** Which rung of the current run comes next (1-based). */
+  entry: integer("entry").notNull().default(1),
+  /** Profit realised on the rungs already won in the current run. */
+  earned: doublePrecision("earned").notNull().default(0),
+  /** The stake for the next rung, compounded from `earned`. */
+  nextStake: doublePrecision("next_stake").notNull().default(1),
+  failedAttempts: integer("failed_attempts").notNull().default(0),
+  runsCompleted: integer("runs_completed").notNull().default(0),
+  sessionPnl: doublePrecision("session_pnl").notNull().default(0),
+  pnlBaseline: doublePrecision("pnl_baseline").notNull().default(0),
+  tradesCount: integer("trades_count").notNull().default(0),
+  dayKey: text("day_key").notNull().default(""),
+  lastTradeAt: timestamp("last_trade_at", { withTimezone: true }),
+  lastCycleAt: timestamp("last_cycle_at", { withTimezone: true }),
+  lastError: text("last_error"),
+  lastDecision: jsonb("last_decision"),
+  /**
+   * The payout rate the venue last quoted for this barrier, as a fraction of
+   * stake (0.2 = +20%).
+   *
+   * The break-even the gate compares against is `1/(1+payoutRate)`, so this
+   * number IS the decision. It is never guessed: `null` means no proposal has
+   * been measured yet and the cycle refuses rather than assuming 20%, because a
+   * gate run against a made-up payout would clear or refuse for reasons that
+   * have nothing to do with the price being charged.
+   */
+  lastPayoutRate: doublePrecision("last_payout_rate"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type Account = typeof accounts.$inferSelect;
+export type OverUnderConfig = typeof overUnderConfig.$inferSelect;
+export type OverUnderRuntime = typeof overUnderRuntime.$inferSelect;
 export type CompoundConfig = typeof compoundConfig.$inferSelect;
 export type CompoundRuntime = typeof compoundRuntime.$inferSelect;
 export type TouchConfig = typeof touchConfig.$inferSelect;

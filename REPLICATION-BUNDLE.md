@@ -47,7 +47,7 @@ top meets the constraints before the code, which is the order the documents ask 
 | `scripts/` (23 files) | 17 verify suites, embedded-Postgres bootstrap, three Deriv mocks, standalone staging, this bundler |
 | `package.json` + `package-lock.json` | Build definition, exact dependency tree (`npm ci` reproduces it) |
 
-121 files, roughly 1.6 MB of source. No `node_modules`, no `.next`, no database, no
+126 files, roughly 1.7 MB of source. No `node_modules`, no `.next`, no database, no
 `.env`, no secrets — none of those are tracked, and the bundler reads `git ls-files`
 rather than walking the disk, so headless build output cannot leak in.
 
@@ -74,8 +74,8 @@ markers, with no git and no zip involved, then built and run:
 
 | Check | Result |
 |---|---|
-| Round-trip of all files against `git ls-files` | **121 / 121 byte-identical**, no extras |
-| Reconstruction from the text file alone | 121 files, paths and contents intact |
+| Round-trip of all files against `git ls-files` | **126 / 126 byte-identical**, no extras |
+| Reconstruction from the text file alone | 126 files, paths and contents intact |
 | `npm ci` from the reconstructed lockfile | clean, Next 16.4.6 |
 | `npx tsc --noEmit` | clean |
 | `npm run build` | compiled, 17 chunks staged |

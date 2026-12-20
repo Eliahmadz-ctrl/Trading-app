@@ -14,12 +14,14 @@ const DRIVER_LABEL: Record<string, string> = {
   direction: "Direction",
   volatility: "Volatility",
   pricing: "Pricing",
+  digits: "Digits",
 };
 
 const DRIVER_HINT: Record<string, string> = {
   direction: "Which way price ends up",
   volatility: "How far price travels",
   pricing: "How the venue prices it",
+  digits: "Which digit price lands on",
 };
 
 export function StrategyPicker({ activeId }: { activeId?: string }) {
