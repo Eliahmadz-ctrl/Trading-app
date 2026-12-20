@@ -6,6 +6,7 @@ import {
   resetOverUnderSession,
   runOverUnderCycle,
   startOverUnderBot,
+  tickOverUnderIfDue,
   stopOverUnderBot,
   updateOverUnderConfig,
 } from "@/lib/over-under";
@@ -29,9 +30,11 @@ export async function GET(request: Request) {
     await ensureOverUnderRows();
 
     if (url.searchParams.get("tick") !== "0") {
+      // The poll is the scheduler on a serverless host, so it both drives the
+      // engine AND has to be prevented from driving it twice at once — the
+      // guard checks a persisted clock, not just an in-process flag.
       try {
-        const { state } = await ensureOverUnderRows();
-        if (state.running) await runOverUnderCycle("auto");
+        await tickOverUnderIfDue();
       } catch {
         /* the desk still renders; the failure surfaces on the next read */
       }

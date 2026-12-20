@@ -30,7 +30,15 @@ import { ensureSchema } from "@/db/bootstrap";
 import { accounts, overUnderConfig, overUnderRuntime, trades } from "@/db/schema";
 import type { OverUnderConfig, OverUnderRuntime } from "@/db/schema";
 import { decryptToken } from "@/lib/crypto";
-import { fetchDerivContract, fetchDerivTicks, fetchProposal, placeDerivTrade } from "@/lib/deriv-trading";
+import {
+  fetchDerivContract,
+  fetchDerivTicks,
+  fetchDerivTicksOn,
+  fetchProposal,
+  placeDerivTrade,
+  type ProposalQuote,
+} from "@/lib/deriv-trading";
+import { withPublicSocket } from "@/lib/deriv-socket";
 import { durationLimits } from "@/lib/deriv-proposal";
 import { logEvent } from "@/lib/bot";
 import { symbolDecimals } from "@/lib/touch";
@@ -272,9 +280,23 @@ export async function measureOverUnder(input?: {
   const durationUnit = input?.durationUnit ?? config.durationUnit;
   const stake = input?.stake ?? config.principal;
 
-  let ticks: Tick[];
+  // The tape and the price are independent reads, and `socket.request`
+  // correlates its replies by req_id — so they run in parallel over ONE
+  // handshake. The previous shape opened a socket for the ticks, closed it,
+  // then opened another for the proposal: two full handshakes, back to back,
+  // on every single cycle. That is the bulk of a measurement's wall time, and
+  // two connections where one will do is also how the per-IP handshake limit
+  // gets hit. `fetchDerivTicksOn` exists for exactly this; the Touch cycle has
+  // used it for the same reason.
+  let ticks: Tick[] = [];
+  let quote: ProposalQuote | null = null;
   try {
-    ticks = await fetchDerivTicks(symbol, input?.ticks ?? 400);
+    [ticks, quote] = await withPublicSocket((socket) =>
+      Promise.all([
+        fetchDerivTicksOn(socket, symbol, input?.ticks ?? 400),
+        fetchProposal({ symbol, contractType: side, stake, duration, durationUnit, barrier, socket }),
+      ]),
+    );
   } catch (error) {
     return {
       ok: false,
@@ -302,26 +324,16 @@ export async function measureOverUnder(input?: {
         ? barrier / 10
         : null;
 
+  // A declined quote is an answer, not a failure: Deriv is saying this barrier
+  // isn't offered on this symbol, and the gate then refuses for lack of a price.
   let payoutRate: number | null = null;
   let longcode: string | null = null;
   let quoteError: string | null = null;
-  try {
-    const quote = await fetchProposal({
-      symbol,
-      contractType: side,
-      stake,
-      duration,
-      durationUnit,
-      barrier,
-    });
-    if (quote) {
-      payoutRate = quote.payout;
-      longcode = quote.longcode;
-    } else {
-      quoteError = "Deriv declined to quote this barrier on this symbol";
-    }
-  } catch (error) {
-    quoteError = error instanceof Error ? error.message : "Could not quote the contract";
+  if (quote) {
+    payoutRate = quote.payout;
+    longcode = quote.longcode;
+  } else {
+    quoteError = "Deriv declined to quote this barrier on this symbol";
   }
 
   const breakEven = payoutRate !== null ? breakEvenFromPayout(payoutRate) : null;
@@ -511,6 +523,52 @@ export function accountForMode<T extends { id: number; isVirtual: boolean; statu
   const connected = rows.filter((row) => row.status === "connected");
   const matches = (row: T) => row.isVirtual === wantsVirtual;
   return connected.find((row) => row.id === activeAccountId && matches(row)) ?? connected.find(matches) ?? null;
+}
+
+/**
+ * How stale the last cycle may get before an incoming request advances it.
+ *
+ * Short on purpose: the cycle is cheap when it is not trading — it settles
+ * legs, reads the clock, and returns during cooldown without touching the
+ * network. The real throttle on trading is `cooldownSeconds`, not this. What
+ * this buys is protection against two overlapping requests both deciding the
+ * last cycle is old enough and running at once.
+ */
+const STALE_CYCLE_MS = 2_000;
+
+/** In-process re-entrancy guard. Cross-invocation safety comes from `lastCycleAt`. */
+let cycleInFlight = false;
+
+/**
+ * Advance the engine if it is running and overdue.
+ *
+ * On a serverless host there is no process between requests: a timer created
+ * during one invocation dies with it, so the engine only ticks when something
+ * asks it to. The desk's poll is therefore the scheduler — which means the poll
+ * must not be able to start two cycles at once. `lastCycleAt` is persisted, so
+ * the staleness check works across separate invocations, unlike an in-process
+ * flag; the flag covers the same process, where two requests really can overlap.
+ *
+ * Called by the polling GET only. Measuring costs a socket, so a page load must
+ * not buy on every request.
+ */
+export async function tickOverUnderIfDue(): Promise<{ ran: boolean; reason: string }> {
+  if (cycleInFlight) return { ran: false, reason: "a cycle is already running" };
+
+  const { state } = await ensureOverUnderRows();
+  if (!state.running) return { ran: false, reason: "engine is stopped" };
+
+  const last = state.lastCycleAt ? new Date(state.lastCycleAt).getTime() : 0;
+  const age = Date.now() - last;
+  if (age < STALE_CYCLE_MS) return { ran: false, reason: `last cycle was ${Math.round(age / 1000)}s ago` };
+
+  cycleInFlight = true;
+  try {
+    const result = await runOverUnderCycle("auto");
+    return { ran: true, reason: result.reason };
+  } finally {
+    cycleInFlight = false;
+  }
 }
 
 export async function runOverUnderCycle(trigger: "auto" | "manual"): Promise<OverUnderCycle> {

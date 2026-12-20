@@ -172,7 +172,13 @@ export function OverUnderDesk({ initial }: { initial: DeskState }) {
         /* a missed poll is not an error worth surfacing over the desk */
       }
     };
-    const id = window.setInterval(() => void tick(), 15_000);
+    // 5s, matching the Rise/Fall console. Faster than the Touch desk's 8s
+    // because this cycle is cheap when it is not trading: during cooldown it
+    // reads the clock and returns without opening a socket, and outside it two
+    // requests share one handshake. The server-side staleness guard is what
+    // makes a quicker poll safe — it stops two overlapping requests from
+    // running a cycle at once, which a 15s interval simply never exposed.
+    const id = window.setInterval(() => void tick(), 5_000);
     return () => {
       cancelled = true;
       window.clearInterval(id);
