@@ -2,6 +2,7 @@ import Link from "next/link";
 import { PriceChart, Gauge, Meter } from "@/components/charts";
 import { SignalCard, type SignalCardData } from "@/components/signal-card";
 import { LiveTape, LiveStatusLine } from "@/components/live-tape";
+import { StrategySwitcher } from "@/components/strategy-switcher";
 import { ensureRuntime, getState } from "@/lib/bot";
 import type { BotState } from "@/lib/types";
 import { MARKETS } from "@/lib/analysis";
@@ -106,6 +107,17 @@ export default async function HomePage() {
 
   return (
     <main>
+      {/*
+        The strategy tabs, on the page people land on first.
+        Without them the four desks were reachable only from /strategies or from
+        each other — so the way in was to already know the URL. No activeId: on
+        the root path nothing matches, which is correct, since this page belongs
+        to none of them.
+      */}
+      <div className="mx-auto max-w-[1320px] px-4 pt-6 sm:px-6">
+        <StrategySwitcher />
+      </div>
+
       {/* HERO */}
       <section className="relative overflow-hidden">
         <div className="grid-lines pointer-events-none absolute inset-0 opacity-70" />
