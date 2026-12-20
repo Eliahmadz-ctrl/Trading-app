@@ -151,13 +151,21 @@ export function OverUnderDesk({ initial }: { initial: DeskState }) {
     }
   }, []);
 
-  // Poll while the desk is open: the engine cycles on its own and the rung the
-  // ladder reports has to be the one it is actually on.
+  // Poll while the desk is open — and let that poll DRIVE the engine.
+  //
+  // This used to send `?tick=0`, which is the route's own flag for "read only,
+  // skip the auto-cycle". On a hosted serverless host nothing else advances the
+  // bot: Vercel's Hobby plan allows one cron a day, useless against a 5-tick
+  // contract, so while the desk is open the desk IS the scheduler — the same
+  // rule the Touch desk follows. With `tick=0` the engine started, showed
+  // running, and never executed a single trade; the only way to step it was the
+  // manual "Step once" button. The 15s cadence is safe because the cycle has
+  // its own cooldown gate server-side, so polling faster cannot compound.
   useEffect(() => {
     let cancelled = false;
     const tick = async () => {
       try {
-        const res = await fetch("/api/over-under?tick=0", { cache: "no-store" });
+        const res = await fetch(`/api/over-under`, { cache: "no-store" });
         const json = (await res.json()) as { desk?: DeskState };
         if (!cancelled && json.desk) setDesk(json.desk);
       } catch {
@@ -612,6 +620,19 @@ export function OverUnderDesk({ initial }: { initial: DeskState }) {
               <span className="font-semibold">{gateAllowed ? "Gate clear — " : "Gate refused — "}</span>
               {decision?.gate ?? "no cycle has run yet"}
             </div>
+
+            {/*
+              An order that failed was recorded in `lastError` and then never
+              shown anywhere — the desk sat looking idle while the engine had
+              already explained why, and "not executing trades" had no visible
+              cause. Both other desks surface this; this one does too.
+            */}
+            {state.lastError && (
+              <div className="mt-2 rounded-xl border border-rose-400/30 bg-rose-500/[0.07] px-3 py-2.5 text-[11.5px] leading-relaxed text-rose-200">
+                <span className="font-semibold">Last order error — </span>
+                {state.lastError}
+              </div>
+            )}
           </section>
         </div>
       )}
