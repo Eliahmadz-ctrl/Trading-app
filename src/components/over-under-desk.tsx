@@ -78,15 +78,29 @@ export function OverUnderDesk({ initial }: { initial: DeskState }) {
   const shownMode: EngineMode = running ? engineMode : startMode;
 
   const activeAccount = desk.accounts.find((account) => account.id === desk.activeAccountId) ?? null;
-  const hasDemo = desk.accounts.some((account) => account.accountType === "demo");
-  const hasLive = desk.accounts.some((account) => account.accountType !== "demo");
+  const hasDemo = desk.accounts.some((account) => account.accountType === "demo" && account.status === "connected");
+  const hasLive = desk.accounts.some((account) => account.accountType !== "demo" && account.status === "connected");
+
+  /**
+   * The account the selected mode will actually trade — the same resolution
+   * the engine performs. Picking Demo while a real account happens to be the
+   * configured one still trades the demo token if it is linked, so "ready"
+   * means a matching token exists somewhere in the rail, not that the
+   * configured one happens to agree. Reading the configured account alone
+   * produced a refusal banner over a perfectly usable VRTC token.
+   */
+  const accountForMode =
+    startMode === "paper"
+      ? null
+      : (desk.accounts.find(
+          (account) =>
+            account.status === "connected" &&
+            (startMode === "demo" ? account.accountType === "demo" : account.accountType !== "demo"),
+        ) ?? null);
   // Checked here so the button is disabled with a reason, rather than sending a
   // start the gate will refuse a cycle later — a refusal the operator would
   // only see after the engine had already begun running.
-  const accountReady =
-    activeAccount !== null &&
-    activeAccount.status === "connected" &&
-    (startMode === "demo" ? activeAccount.accountType === "demo" : activeAccount.accountType !== "demo");
+  const accountReady = startMode === "paper" || accountForMode !== null;
   const decision = (state.lastDecision ?? null) as { gate?: string; gateAllowed?: boolean } | null;
 
   const call = useCallback(async (action: string, extra: Record<string, unknown> = {}) => {
@@ -257,11 +271,15 @@ export function OverUnderDesk({ initial }: { initial: DeskState }) {
                 </select>
               </label>
               <label>
-                <span className="field-label">Active account</span>
+                <span className="field-label">Account for this mode</span>
                 <div className="field mono flex items-center !py-1.5 text-[11.5px]">
-                  {activeAccount ? (
+                  {accountForMode ? (
                     <span className="truncate">
-                      {activeAccount.accountType} · {activeAccount.loginId}
+                      {accountForMode.accountType} · {accountForMode.loginId}
+                    </span>
+                  ) : activeAccount ? (
+                    <span className="truncate text-slate-500">
+                      {activeAccount.accountType} · {activeAccount.loginId} — no {startMode} match
                     </span>
                   ) : (
                     <span className="text-slate-500">none connected</span>
@@ -282,8 +300,12 @@ export function OverUnderDesk({ initial }: { initial: DeskState }) {
                   </>
                 ) : (
                   <>
-                    The linked account does not match this mode. The engine refuses to start rather than
-                    spend the wrong one — pick the matching mode or link the matching token.
+                    No {startMode === "demo" ? "demo (VRTC)" : "real"} account is linked. The engine refuses
+                    to start rather than spend the wrong one — link that token on the{" "}
+                    <a href="/dashboard" className="underline hover:text-amber-200">
+                      terminal
+                    </a>
+                    .
                   </>
                 )}
               </p>

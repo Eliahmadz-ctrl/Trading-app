@@ -17,6 +17,7 @@
 //      a loss costs exactly the principal at any rung.
 
 import {
+  accountForMode,
   breakEvenFromPayout,
   evaluateOverUnderGate,
   lastDigit,
@@ -242,6 +243,44 @@ check("the strategy is in the registry", Boolean(registered), true);
 check("it is marked live, not research", registered?.status, "live");
 check("it trades the digit contracts", registered?.contracts, ["DIGITOVER", "DIGITUNDER"]);
 check("its path resolves back to itself", strategyForPath("/strategies/over-under")?.id, "over-under");
+
+// The account a start mode trades. This decides whether a linked token is
+// actually reachable: reading only the configured account meant picking Demo
+// while a real account was active refused the start even with a VRTC token
+// sitting in the rail.
+const rail = [
+  { id: 1, isVirtual: false, status: "connected", loginId: "ROT1" },
+  { id: 2, isVirtual: true, status: "connected", loginId: "VRTC2" },
+  { id: 3, isVirtual: true, status: "disabled", loginId: "VRTC3" },
+];
+
+check("paper never resolves an account", accountForMode("paper", 1, rail), null);
+check(
+  "demo with a real account configured still picks the demo token",
+  accountForMode("demo", 1, rail)?.loginId,
+  "VRTC2",
+);
+check("demo finds a token with nothing configured", accountForMode("demo", null, rail)?.loginId, "VRTC2");
+check(
+  "live with a demo account configured picks the real token",
+  accountForMode("live", 2, rail)?.loginId,
+  "ROT1",
+);
+check(
+  "the configured account wins when it already matches",
+  accountForMode("live", 1, rail)?.loginId,
+  "ROT1",
+);
+check(
+  "a disconnected account is never chosen",
+  accountForMode("demo", 3, [{ id: 3, isVirtual: true, status: "disabled", loginId: "VRTC3" }]),
+  null,
+);
+check(
+  "no token of the right kind means no account, not the wrong one",
+  accountForMode("live", 1, [rail[0]].map((r) => ({ ...r, isVirtual: true }))),
+  null,
+);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);

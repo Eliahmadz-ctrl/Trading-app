@@ -489,6 +489,30 @@ export type OverUnderCycle = {
   placed: { id: number; contractType: string; stake: number } | null;
 };
 
+/**
+ * The account a given start mode should actually trade.
+ *
+ * Not "the configured account, if it happens to match". An operator who picks
+ * Demo while a real account happens to be active means the demo token — one is
+ * linked — so refusing because two settings they never set together disagree is
+ * a trap, not a guard. The configured account wins when it matches the mode;
+ * otherwise any connected account of the right kind is used instead.
+ *
+ * Generic so the caller keeps the full row (token, loginId, currency), which
+ * only the three fields below are constrained on.
+ */
+export function accountForMode<T extends { id: number; isVirtual: boolean; status: string }>(
+  mode: "paper" | "demo" | "live",
+  activeAccountId: number | null,
+  rows: ReadonlyArray<T>,
+): T | null {
+  if (mode === "paper") return null;
+  const wantsVirtual = mode === "demo";
+  const connected = rows.filter((row) => row.status === "connected");
+  const matches = (row: T) => row.isVirtual === wantsVirtual;
+  return connected.find((row) => row.id === activeAccountId && matches(row)) ?? connected.find(matches) ?? null;
+}
+
 export async function runOverUnderCycle(trigger: "auto" | "manual"): Promise<OverUnderCycle> {
   const { config, state } = await ensureOverUnderRows();
   const now = Date.now();
@@ -563,37 +587,26 @@ export async function runOverUnderCycle(trigger: "auto" | "manual"): Promise<Ove
 
   // Live mode needs an armed, funded account — the same rule the other desks hold.
   const accountRows = await db.select().from(accounts).orderBy(desc(accounts.id));
-  const activeAccount =
-    config.activeAccountId !== null
-      ? accountRows.find((row) => row.id === config.activeAccountId) ?? null
-      : fresh.engineMode === "live"
-        ? accountRows[0] ?? null
-        : null;
+  // Resolved for the mode, not merely read off the config: picking Demo while a
+  // real account is the configured one still trades the demo token if it is
+  // linked. The old shape returned null for demo with no configured account and
+  // a mismatched one otherwise, so a perfectly usable VRTC token sat unused.
+  // The column is a plain string; narrow it once so both the resolver and the
+  // messages below read from one value rather than re-deriving it each time.
+  const engineMode: "paper" | "demo" | "live" =
+    fresh.engineMode === "live" ? "live" : fresh.engineMode === "demo" ? "demo" : "paper";
+  const activeAccount = accountForMode(engineMode, config.activeAccountId, accountRows);
 
   if (fresh.engineMode === "live" && !config.liveArmed) {
     return { ran: true, reason: "live mode is not armed", gate, entry: fresh.entry, stake, placed: null };
   }
   if (fresh.engineMode !== "paper" && !activeAccount) {
-    return { ran: true, reason: "no Deriv account connected", gate, entry: fresh.entry, stake, placed: null };
-  }
-  // The mode has to match the token, not merely exist beside it. Without this a
-  // desk left on DEMO happily spends a real account, and one left on LIVE trades
-  // a VRTC one — the Rise/Fall gate refuses both, and this one has to hold the
-  // same line or the two bots behave differently on the same account rail.
-  if (fresh.engineMode === "demo" && activeAccount && !activeAccount.isVirtual) {
     return {
       ran: true,
-      reason: "DEMO mode needs a demo (VRTC) account — the active token is a real one",
-      gate,
-      entry: fresh.entry,
-      stake,
-      placed: null,
-    };
-  }
-  if (fresh.engineMode === "live" && activeAccount?.isVirtual) {
-    return {
-      ran: true,
-      reason: "LIVE mode needs a real account — the active token is a demo",
+      reason:
+        fresh.engineMode === "demo"
+          ? "no demo (VRTC) account connected"
+          : "no real account connected",
       gate,
       entry: fresh.entry,
       stake,
@@ -788,18 +801,12 @@ export async function startOverUnderBot(mode: "paper" | "demo" | "live"): Promis
   // "live cycle" while nothing was ever going to be traded.
   if (mode !== "paper") {
     const rows = await db.select().from(accounts).orderBy(desc(accounts.id));
-    const active =
-      rows.find((row) => row.id === config.activeAccountId) ??
-      rows.find((row) => row.status === "connected") ??
-      null;
-    if (!active) {
-      throw new Error("No Deriv account connected. Link a demo (VRTC) or live token first.");
-    }
-    if (mode === "demo" && !active.isVirtual) {
-      throw new Error("DEMO start needs a demo (VRTC) account — the active token is a real one.");
-    }
-    if (mode === "live" && active.isVirtual) {
-      throw new Error("LIVE start needs a real account — the active token is a demo.");
+    if (!accountForMode(mode, config.activeAccountId, rows)) {
+      throw new Error(
+        mode === "demo"
+          ? "No demo (VRTC) account connected. Link one first."
+          : "No real account connected. Link one first.",
+      );
     }
     if (mode === "live" && !config.liveArmed) {
       throw new Error("LIVE start needs the arming switch on the Bot tab first.");
