@@ -31,6 +31,7 @@ import { accounts, overUnderConfig, overUnderRuntime, trades } from "@/db/schema
 import type { OverUnderConfig, OverUnderRuntime } from "@/db/schema";
 import { decryptToken } from "@/lib/crypto";
 import { fetchDerivContract, fetchDerivTicks, fetchProposal, placeDerivTrade } from "@/lib/deriv-trading";
+import { durationLimits } from "@/lib/deriv-proposal";
 import { logEvent } from "@/lib/bot";
 import { symbolDecimals } from "@/lib/touch";
 import type { Tick } from "@/lib/analysis";
@@ -703,7 +704,7 @@ export async function updateOverUnderConfig(patch: Partial<OverUnderConfig>): Pr
   };
 
   numeric("barrier", 0, 9, true);
-  numeric("duration", 1, 10, true);
+  // `duration` is clamped below, once the unit that gives it meaning is known.
   numeric("principal", 0.35, 200);
   numeric("entries", 1, 40, true);
   numeric("maxFailedAttempts", 1, 50, true);
@@ -717,6 +718,22 @@ export async function updateOverUnderConfig(patch: Partial<OverUnderConfig>): Pr
   if (typeof patch.symbol === "string" && patch.symbol.trim()) allowed.symbol = patch.symbol.trim();
   if (typeof patch.durationUnit === "string" && ["d", "m", "s", "h", "t"].includes(patch.durationUnit)) {
     allowed.durationUnit = patch.durationUnit;
+  }
+  // Duration bounds are per unit: "5" is five ticks on one setting and five days
+  // on another. Clamping against a single range is what locked the Rise/Fall
+  // form to ticks — it would do exactly the same here, and for the same reason:
+  // the number is meaningless without the unit beside it.
+  //
+  // Clamped on EVERY update, not only when `duration` itself changes. Switching
+  // the unit from days to ticks has to re-clamp the number already stored, or
+  // "30 days" becomes "30 ticks" and the tick ceiling of 10 is never applied —
+  // which is exactly what happened the first time this was tested.
+  {
+    const unit = allowed.durationUnit ?? config.durationUnit ?? "t";
+    const { min, max } = durationLimits(unit);
+    const raw =
+      typeof patch.duration === "number" && Number.isFinite(patch.duration) ? patch.duration : config.duration;
+    allowed.duration = Math.max(min, Math.min(max, Math.round(raw)));
   }
   if (patch.contractType === "DIGITOVER" || patch.contractType === "DIGITUNDER") {
     allowed.contractType = patch.contractType;

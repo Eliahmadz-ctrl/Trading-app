@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { StrategySwitcher } from "@/components/strategy-switcher";
-import { MicroStat, Rail, StatCard, ToggleRow } from "@/components/desk-widgets";
+import { DurationField, MicroStat, Rail, StatCard, ToggleRow } from "@/components/desk-widgets";
+import { useInstruments } from "@/lib/use-instruments";
 import type { OverUnderDesk as DeskState } from "@/lib/over-under";
 
 /**
@@ -54,6 +55,10 @@ export function OverUnderDesk({ initial }: { initial: DeskState }) {
   const [toast, setToast] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
 
   const { config, state } = desk;
+  // The instrument list comes from `/api/symbols` (live discovery) rather than
+  // the bundled constant — same reason as the other two desks: the browser's
+  // copy of the catalogue is frozen at whatever shipped.
+  const { instruments } = useInstruments();
   const running = state.running;
   const decision = (state.lastDecision ?? null) as { gate?: string; gateAllowed?: boolean } | null;
 
@@ -241,77 +246,147 @@ export function OverUnderDesk({ initial }: { initial: DeskState }) {
               </button>
             </div>
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <label className="block">
-                <span className="field-label">Barrier digit</span>
-                <input
-                  type="number"
-                  min={config.contractType === "DIGITOVER" ? 0 : 1}
-                  max={config.contractType === "DIGITOVER" ? 8 : 9}
-                  step={1}
-                  value={config.barrier}
-                  onChange={(e) => setConfig({ barrier: Number(e.target.value) })}
-                  className="field mono !py-1.5"
+            {/*
+              Deriv's own order inputs, named the way its `proposal` message
+              names them. Every control here maps one-to-one onto a field the
+              gateway receives — change one and the payload changes with it —
+              and nothing the venue does not take appears in this block.
+            */}
+            <div className="mt-4">
+              <p className="text-[9.5px] uppercase tracking-[0.1em] text-slate-500">
+                Order · what gets sent to Deriv
+              </p>
+              <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                <label className="block sm:col-span-2">
+                  <span className="field-label">underlying_symbol</span>
+                  <select
+                    value={config.symbol}
+                    onChange={(e) => setConfig({ symbol: e.target.value })}
+                    disabled={busy !== null}
+                    className="field !py-1.5"
+                    aria-label="Instrument"
+                  >
+                    {instruments.map(({ symbol, name }) => (
+                      <option key={symbol} value={symbol}>
+                        {symbol} · {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="field-label">contract_type</span>
+                  <select
+                    value={config.contractType}
+                    onChange={(e) => setConfig({ contractType: e.target.value })}
+                    className="field !py-1.5"
+                    aria-label="Contract type"
+                  >
+                    <option value="DIGITOVER">DIGITOVER — digit lands above</option>
+                    <option value="DIGITUNDER">DIGITUNDER — digit lands below</option>
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="field-label">
+                    barrier · digit {config.contractType === "DIGITOVER" ? "0–8" : "1–9"}
+                  </span>
+                  <input
+                    type="number"
+                    min={config.contractType === "DIGITOVER" ? 0 : 1}
+                    max={config.contractType === "DIGITOVER" ? 8 : 9}
+                    step={1}
+                    value={config.barrier}
+                    onChange={(e) => setConfig({ barrier: Number(e.target.value) })}
+                    className="field mono !py-1.5"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="field-label">amount · stake (USD)</span>
+                  <input
+                    type="number"
+                    min={0.35}
+                    step={0.25}
+                    value={config.principal}
+                    onChange={(e) => setConfig({ principal: Number(e.target.value) })}
+                    className="field mono !py-1.5"
+                  />
+                </label>
+
+                <DurationField
+                  duration={config.duration}
+                  durationUnit={config.durationUnit}
+                  onChange={(patch) => setConfig(patch)}
+                  label="duration + duration_unit"
                 />
-              </label>
-              <label className="block">
-                <span className="field-label">Side</span>
-                <select
-                  value={config.contractType}
-                  onChange={(e) => setConfig({ contractType: e.target.value })}
-                  className="field !py-1.5"
-                >
-                  <option value="DIGITOVER">Over — digit above the barrier</option>
-                  <option value="DIGITUNDER">Under — digit below the barrier</option>
-                </select>
-              </label>
-              <label className="block">
-                <span className="field-label">Principal (rung 1)</span>
-                <input
-                  type="number"
-                  min={0.35}
-                  step={0.25}
-                  value={config.principal}
-                  onChange={(e) => setConfig({ principal: Number(e.target.value) })}
-                  className="field mono !py-1.5"
-                />
-              </label>
-              <label className="block">
-                <span className="field-label">Entries per run</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={40}
-                  step={1}
-                  value={config.entries}
-                  onChange={(e) => setConfig({ entries: Number(e.target.value) })}
-                  className="field mono !py-1.5"
-                />
-              </label>
-              <label className="block">
-                <span className="field-label">Failed attempts before stop</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  step={1}
-                  value={config.maxFailedAttempts}
-                  onChange={(e) => setConfig({ maxFailedAttempts: Number(e.target.value) })}
-                  className="field mono !py-1.5"
-                />
-              </label>
-              <label className="block">
-                <span className="field-label">Min clearance (pts)</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={0.5}
-                  step={0.005}
-                  value={config.minClearance}
-                  onChange={(e) => setConfig({ minClearance: Number(e.target.value) })}
-                  className="field mono !py-1.5"
-                />
-              </label>
+              </div>
+              <p className="mt-1.5 text-[10.5px] leading-relaxed text-slate-500">
+                Sent as <span className="mono text-slate-400">basis: &quot;stake&quot;</span> with{" "}
+                <span className="mono text-slate-400">proposal: 1</span>; the currency comes from the connected
+                account. The stake is the ladder&apos;s rung-1 principal — the first entry of every run.
+              </p>
+            </div>
+
+            {/*
+              Everything below is the bot's, not the venue's. Split out so the
+              two can never be mistaken for each other: the block above is what
+              Deriv receives, this one is what decides whether it is sent.
+            */}
+            <div className="mt-4">
+              <p className="text-[9.5px] uppercase tracking-[0.1em] text-slate-500">
+                Ladder &amp; rails · what decides whether to send it
+              </p>
+              <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="field-label">Entries per run</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={40}
+                    step={1}
+                    value={config.entries}
+                    onChange={(e) => setConfig({ entries: Number(e.target.value) })}
+                    className="field mono !py-1.5"
+                  />
+                </label>
+                <label className="block">
+                  <span className="field-label">Failed attempts before stop</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    step={1}
+                    value={config.maxFailedAttempts}
+                    onChange={(e) => setConfig({ maxFailedAttempts: Number(e.target.value) })}
+                    className="field mono !py-1.5"
+                  />
+                </label>
+                <label className="block">
+                  <span className="field-label">Min clearance (pts)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={0.5}
+                    step={0.005}
+                    value={config.minClearance}
+                    onChange={(e) => setConfig({ minClearance: Number(e.target.value) })}
+                    className="field mono !py-1.5"
+                  />
+                </label>
+                <label className="block">
+                  <span className="field-label">Min win probability</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={config.minWinProbability}
+                    onChange={(e) => setConfig({ minWinProbability: Number(e.target.value) })}
+                    className="field mono !py-1.5"
+                  />
+                </label>
+              </div>
             </div>
 
             <div className="mt-3 grid gap-2 sm:grid-cols-2">

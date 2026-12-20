@@ -7,6 +7,8 @@
  * `bot-console.tsx`; they live here so both screens use one definition.
  */
 
+import { durationLimits } from "@/lib/deriv-proposal";
+
 export function StatCard({
   label,
   value,
@@ -72,6 +74,80 @@ export function Rail({
         />
       </div>
     </div>
+  );
+}
+
+/** Deriv's five `duration_unit` values, labelled the way its own form labels them. */
+export const DURATION_UNIT_CHOICES: Array<[string, string]> = [
+  ["t", "Ticks"],
+  ["s", "Seconds"],
+  ["m", "Minutes"],
+  ["h", "Hours"],
+  ["d", "Days"],
+];
+
+/**
+ * Duration exactly as Deriv's form asks for it: a quantity plus one of the five
+ * units its proposal schema accepts.
+ *
+ * The unit is not cosmetic. "10" is ten ticks on one setting and ten days on
+ * another, so both the gateway and `horizonSecondsFor` read the same pair — a
+ * field that only ever offered ticks made every other unit unreachable, and the
+ * server clamped against a single 1–10 range that only made sense for ticks.
+ *
+ * Shared because two desks now send `duration` + `duration_unit`: duplicating
+ * it here would be the exact drift this file exists to prevent.
+ */
+export function DurationField({
+  duration,
+  durationUnit,
+  onChange,
+  label = "Duration",
+}: {
+  duration: number;
+  durationUnit: string;
+  onChange: (patch: { duration?: number; durationUnit?: string }) => void;
+  label?: string;
+}) {
+  const unit = durationUnit || "t";
+  const limits = durationLimits(unit);
+  return (
+    <label>
+      <span className="field-label">{label}</span>
+      <div className="flex gap-1.5">
+        <input
+          type="number"
+          value={Number.isFinite(duration) ? duration : ""}
+          step={1}
+          min={limits.min}
+          max={limits.max}
+          onChange={(event) => {
+            const raw = Number(event.target.value);
+            if (!Number.isFinite(raw)) return;
+            onChange({ duration: Math.max(limits.min, Math.min(limits.max, Math.round(raw))) });
+          }}
+          className="field mono !py-1.5 !text-[12px] min-w-0 flex-1"
+        />
+        <select
+          value={unit}
+          onChange={(event) => {
+            const nextUnit = event.target.value;
+            const nextLimits = durationLimits(nextUnit);
+            // Carry the quantity across and re-clamp it: switching from Days to
+            // Ticks must not leave "30" sitting in a field whose maximum is 10.
+            const carried = Math.max(nextLimits.min, Math.min(nextLimits.max, Math.round(duration)));
+            onChange({ durationUnit: nextUnit, duration: carried });
+          }}
+          className="field !py-1.5 !text-[12px] flex-1"
+        >
+          {DURATION_UNIT_CHOICES.map(([code, lab]) => (
+            <option key={code} value={code}>
+              {lab}
+            </option>
+          ))}
+        </select>
+      </div>
+    </label>
   );
 }
 
